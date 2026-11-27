@@ -472,7 +472,20 @@ func (d *Daemon) serveConn(conn net.Conn) {
 	}
 
 	br := bufio.NewReader(conn)
-	chlo, leftover, ok := TryReadClientHello(conn, br)
+	chlo, leftover, lineSeen, ok := TryReadClientHello(conn, br)
+
+	// A connection that never spoke a single first line within the
+	// handshake window (read timeout, EOF, or read error — lineSeen=false)
+	// must end here: it is not a legacy-protocol client (those arrive with
+	// a valid first line that is replayed below) and it is not a hello
+	// client. Registering it would let an empty parked connection occupy a
+	// session slot forever — with no session idle deadline to ever reap it
+	// — and block idle exit. This check deliberately precedes token auth
+	// and registration, so no token-mode difference can resurrect it.
+	if !lineSeen {
+		log.Printf("daemon: dropped connection on %s: no first line within handshake window (pid %d)", d.socketPath, os.Getpid())
+		return
+	}
 
 	// Optional socket token auth (audit high): when CODEGRAPH_MCP_TOKEN is
 	// set on the daemon, a session must present the matching token in its
@@ -487,9 +500,11 @@ func (d *Daemon) serveConn(conn net.Conn) {
 	}
 
 	// Bound concurrent sessions: a local flood of connections must not
-	// exhaust fds/goroutines, and a pile of hung sessions must not block
-	// idle exit forever (audit medium). Reject beyond the cap before the
-	// session is counted.
+	// exhaust fds/goroutines (audit medium). This is only a fast-reject
+	// hint — the authoritative cap check is the atomic one inside
+	// addClient, which holds the same lock across the cap comparison and
+	// the registration increment. Session lifetime itself is governed by
+	// EOF on the Unix socket, not by any idle deadline — see sessionRWC.
 	if d.ClientCount() >= maxSessions {
 		log.Printf("daemon: rejected connection on %s: %d sessions active (max %d)", d.socketPath, d.ClientCount(), maxSessions)
 		return
@@ -506,11 +521,17 @@ func (d *Daemon) serveConn(conn net.Conn) {
 	if len(leftover) > 0 {
 		r = io.MultiReader(bytes.NewReader(leftover), br)
 	}
-	rwc := &sessionRWC{r: r, conn: conn, idle: sessionIdleTimeout}
+	rwc := &sessionRWC{r: r, conn: conn}
 
 	if !d.addClient(conn) {
-		// The daemon began stopping between Accept and registration —
-		// never start a handler for a session the shutdown already owns.
+		// Either the daemon began stopping between Accept and
+		// registration, or the atomic cap check lost the race with a
+		// concurrently-registering flood — never start a handler for a
+		// session that was never counted (finishConn above already owns
+		// the conn teardown).
+		if !d.stopping.Load() {
+			log.Printf("daemon: rejected connection on %s: session cap %d reached at registration", d.socketPath, maxSessions)
+		}
 		return
 	}
 	defer d.dropClient(conn)
@@ -528,13 +549,17 @@ func (d *Daemon) serveConn(conn net.Conn) {
 }
 
 // addClient registers a live session. It returns false when the daemon
-// is already stopping: registration and the stopping flag are checked
-// under the same mutex, so a session can never slip past beginShutdown
-// and get stranded uncounted.
+// is already stopping or already at the maxSessions cap: the stopping
+// flag, the session cap and the registration itself are checked under the
+// SAME mutex hold, so a session can neither slip past beginShutdown and
+// get stranded uncounted, nor can two concurrent registrations both
+// observe a free slot and both count in past the cap. The early
+// ClientCount check in serveConn is only a fast-reject hint; this is the
+// authoritative, atomic one.
 func (d *Daemon) addClient(conn net.Conn) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.stopping.Load() {
+	if d.stopping.Load() || d.clients >= maxSessions {
 		return false
 	}
 	d.clients++
@@ -660,36 +685,64 @@ var chmodSocket = os.Chmod
 
 // maxSessions caps concurrent MCP sessions per daemon. Generous for real
 // use (one client per host agent); bounds fd/goroutine growth from a
-// connection flood and keeps idle-exit reachable (audit medium: no max
-// connection count before).
+// connection flood (audit medium: no max connection count before).
 const maxSessions = 64
 
-// sessionIdleTimeout is the per-session read/write idle deadline, refreshed
-// on every read/write. A client that goes silent (hung connection, no
-// traffic) is disconnected after this, dropping the session count so the
-// daemon's idle timer can eventually stop the process. Generous enough that
-// a legitimately idle MCP session is never cut: real sessions exchange
-// requests whenever the agent works.
-const sessionIdleTimeout = 30 * time.Minute
+// There is deliberately NO per-session idle deadline. A read deadline was
+// the mechanism behind the disconnects where long-thinking MCP clients
+// (claude-code subagents, the resident magpie hub) got dropped with
+// "read unix ...: i/o timeout" after 30 silent minutes — and it can NEVER
+// fire on a dead peer: every session rides a local Unix socket, so a peer
+// that exits or crashes is observed by the kernel immediately as EOF or
+// ECONNRESET. A per-session deadline therefore only ever kills a peer that
+// is still alive but quiet — exactly the legitimate sessions it must not
+// kill — while dead connections are already reaped instantly by EOF
+// without any timer. A live-but-hung peer is indistinguishable from a
+// live-but-idle one on this transport, so no deadline can reap the former
+// without cutting the latter; the remaining protection is orthogonal:
+// maxSessions bounds connection floods, the accept/death paths release
+// sessions on EOF, and the process idle timer (IdleTimeout) owns shutdown
+// once NO client is connected.
+//
+// Session READS carry no idle deadline — waiting quietly for the next
+// request is exactly the legitimate state a deadline would amputate (see
+// above). Session WRITES are a different state: a client that stops
+// draining while a response is in flight can otherwise block the write
+// forever (the MCP SDK holds the transport write lock for the whole
+// duration, so one wedged write would freeze that session's reply stream
+// indefinitely). Write() therefore arms a finite PROGRESS deadline only
+// around the write itself — an idle connection has no deadline at all,
+// since nothing is being written.
+
+// sessionWriteTimeout bounds one in-flight write. Generous on purpose:
+// it must never cut a client that is slow but alive and draining (long
+// tool results over a loaded machine), while still ensuring a peer that
+// never drains again cannot wedge the session's write path forever.
+const sessionWriteTimeout = 30 * time.Minute
 
 // sessionRWC presents a net.Conn (+ optional pushed reader head) as ReadWriteCloser.
 type sessionRWC struct {
 	r    io.Reader
 	conn net.Conn
-	idle time.Duration
+	// wmu serializes writes so the write deadline armed around one Write
+	// is never cleared by a concurrent Write before it fires; the MCP SDK
+	// already serializes session writes behind its own transport lock, so
+	// in practice this never contends.
+	wmu sync.Mutex
 }
 
-func (s *sessionRWC) Read(p []byte) (int, error) {
-	if s.idle > 0 {
-		_ = s.conn.SetReadDeadline(time.Now().Add(s.idle))
-	}
-	return s.r.Read(p)
-}
+func (s *sessionRWC) Read(p []byte) (int, error) { return s.r.Read(p) }
 func (s *sessionRWC) Write(p []byte) (int, error) {
-	if s.idle > 0 {
-		_ = s.conn.SetWriteDeadline(time.Now().Add(s.idle))
-	}
-	return s.conn.Write(p)
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	_ = s.conn.SetWriteDeadline(time.Now().Add(sessionWriteTimeout))
+	n, err := s.conn.Write(p)
+	// Clear immediately: the deadline is a progress bound on the write
+	// alone, not a session property — an idle connection must carry no
+	// write deadline at all, or a stale positive deadline from a finished
+	// write would surface as a spurious failure on the next one.
+	_ = s.conn.SetWriteDeadline(time.Time{})
+	return n, err
 }
 func (s *sessionRWC) Close() error { return s.conn.Close() }
 
