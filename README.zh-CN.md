@@ -54,7 +54,7 @@ codegraph(action="impact", name="ResolveAllContext")
 | 🕸️ **真调用图，不是盲搜 `grep`** | `explore` / `callers` / `callees` / `impact` / `affected` / `communities` 一次调用查清上下游 |
 | 🧰 **单工具路由，省 Schema Token** | 10+ 种图谱/全文/笔记能力聚合成一个 `codegraph(action=…)` 工具——每条提示词少背一堆 schema |
 | 🌐 **24 种语言 · 19 个框架 · 7 种跨语言桥** | 15 种语言 Tree-sitter AST + Vue/Svelte/Astro SFC + 6 种正则兜底，打通 CGo、Python ctypes、React Native、Swift↔Objective-C 等跨语言边 |
-| 🔄 **共享 Daemon，2 秒自动同步** | 每个项目一个进程独占 `.codegraph/codegraph.db`，瘦 stdio 代理经 Unix socket 接入；SHA-256 内容哈希跳过未变文件，worktree 被删后 daemon 自动退出 |
+| 🔄 **Unix 共享 Daemon，2 秒自动同步** | 每个项目一个进程独占 `.codegraph/codegraph.db`，瘦 stdio 代理经 Unix socket 接入；SHA-256 内容哈希跳过未变文件，worktree 被删后 daemon 自动退出 |
 | 🧠 **AI 跨会话代码记忆** | `store_fact` / `search_facts` 把踩坑、决策、约束钉在具体符号上——重建索引也不丢 |
 | 📦 **单二进制、内嵌纯 Go SQLite，零外部服务** | 开箱即用——没有要伺候的外部数据库，离线也能跑 |
 
@@ -72,6 +72,24 @@ CGO_ENABLED=1 go build -o codegraph-go ./cmd/codegraph-go
 # 放进 PATH
 cp codegraph-go ~/.local/bin/codegraph-go
 ```
+
+### 原生 Windows（amd64）
+
+在[发布页](https://github.com/dorokuma/codegraph-go/releases)选一个同时提供以下两个资产的版本。在新目录中打开 PowerShell，输入该版本的 tag，下载并校验文件。
+
+```powershell
+$tag = Read-Host "Release tag (vX.Y.Z)"
+$exe = "codegraph-go-windows-amd64.exe"
+$base = "https://github.com/dorokuma/codegraph-go/releases/download/$tag"
+Invoke-WebRequest "$base/$exe.sha256" -OutFile "$exe.sha256" -ErrorAction Stop
+Invoke-WebRequest "$base/$exe" -OutFile $exe -ErrorAction Stop
+$expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split "\s+")[0]
+if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+```
+
+单独安装 ripgrep，并确认 MCP 客户端的 PATH 能运行 `rg --version`。将客户端的 stdio 命令设为已校验 `.exe` 的绝对路径。例如，启动参数可用 `-config C:/cg/config.yaml -workdir C:/src/app`，在该 YAML 中写入 `workdirs: ["C:/src/app"]`。Windows 直接运行 stdio 服务，每个项目索引只允许一个进程持有，查询期间也会持锁。切换客户端前先关闭持锁进程。
+
+`Windows native` 工作流将两个文件保存在名为 `windows-amd64` 的 Actions 构建产物中，供审阅。维护者从包含该工作流的 tag 发布 GitHub Release 时，`release.published` 事件触发 Windows 和 Linux 检查。两者通过后，工作流复核校验和，将两个文件附加到该版本，下载路径见上方脚本。仅推送分支或 tag、开 PR、手动运行工作流都不会上传 Release 资产。
 
 ### 2. 接入你的 MCP 客户端
 
@@ -97,7 +115,7 @@ args = ["-workdir", "/path/to/your/project"]
 ```
 
 > [!TIP]
-> 首次进入新仓库时，服务会自动创建 `.codegraph/codegraph.db` 并完成全量索引，随后由共享 Daemon 保持增量同步（2 秒防抖 + SHA-256 门控）。无需任何配置。
+> 首次进入新仓库时，服务会自动创建 `.codegraph/codegraph.db` 并完成全量索引，在 Unix 上随后由共享 Daemon 保持增量同步（2 秒防抖 + SHA-256 门控）。无需任何配置。
 
 ## 核心查询动作
 
