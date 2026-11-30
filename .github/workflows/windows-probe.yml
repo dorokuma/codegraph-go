@@ -1,0 +1,43 @@
+name: windows-probe
+
+# 探底用途：在 Windows runner 上把真实的编译/测试错误清单跑出来。
+# 不改 main，不合入；阶段 1 的改动完成后本文件可以删掉或并进 ci.yml。
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ci/windows-probe
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: go version
+        run: go version
+
+      - name: build
+        run: go build ./...
+
+      - name: vet
+        if: always()
+        run: go vet ./...
+
+      - name: build cli (windows/amd64)
+        if: always()
+        run: go build -o codegraph-go.exe ./cmd/codegraph-go
+
+      - name: smoke
+        if: always()
+        run: .\codegraph-go.exe version
+
+      - name: test
+        if: always()
+        run: go test ./... -count=1
