@@ -206,6 +206,9 @@ func AbsPath(workdir, stored string) string {
 	if filepath.IsAbs(stored) {
 		return filepath.Clean(stored)
 	}
+	if filepath.Separator == '\\' && !filepath.IsLocal(stored) {
+		return ""
+	}
 	if workdir == "" {
 		return filepath.Clean(stored)
 	}

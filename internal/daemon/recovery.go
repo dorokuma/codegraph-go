@@ -3,12 +3,12 @@ package daemon
 import (
 	"errors"
 	"fmt"
+	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"log"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -308,7 +308,7 @@ func terminateViaKill(root string, pid int) (bool, error) {
 		log.Printf("pid %d no longer matches the invisible-holder profile (died/recycled since scan); skipping", pid)
 		return false, nil
 	}
-	if err := syscall.Kill(pid, syscall.SIGTERM); err != nil {
+	if err := killProcess(pid, false); err != nil {
 		if !IsProcessAlive(pid) {
 			return false, nil // died between recheck and signal
 		}
@@ -322,7 +322,7 @@ func terminateViaKill(root string, pid int) (bool, error) {
 		log.Printf("pid %d no longer matches the invisible-holder profile after SIGTERM grace; skipping SIGKILL", pid)
 		return false, nil
 	}
-	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+	if err := killProcess(pid, true); err != nil {
 		if !IsProcessAlive(pid) {
 			return false, nil
 		}
@@ -363,12 +363,12 @@ func invisibleHolderHoldsLock(root string) bool {
 		return false // lock file or its directory missing → nothing holds it
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+	if err := filelock.Try(f); err != nil {
+		if filelock.Held(err) {
 			return true
 		}
 		return false
 	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = filelock.Unlock(f)
 	return false
 }

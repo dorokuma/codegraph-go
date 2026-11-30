@@ -10,11 +10,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dorokuma/codegraph-go/internal/cgdir"
-	"golang.org/x/sys/unix"
 )
 
 // SpawnOpts carries parent CLI flags the detached daemon should inherit.
@@ -184,7 +182,7 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 		c := exec.Command(name, cargs...)
 		c.Env = filtered
 		c.Dir = root
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		c.SysProcAttr = detachedSysProcAttr()
 		c.Stdout = logFile
 		c.Stderr = logFile
 		c.Stdin = nil
@@ -309,13 +307,10 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 // normalization re-check needed), and every failure closes its own fd
 // before returning so the caller never spawns a blind child.
 func openDaemonLog(logPath string) (*os.File, error) {
-	fd, err := unix.Open(logPath,
-		unix.O_RDWR|unix.O_APPEND|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC,
-		0o600)
+	f, err := openAppendCreateNoFollow(logPath, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), logPath)
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()

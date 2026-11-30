@@ -3,6 +3,8 @@ package extraction
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/dorokuma/codegraph-go/internal/config"
@@ -46,11 +48,8 @@ func TestHomeModeTopLevel(t *testing.T) {
 	// Override: call with workdir that IsBroadWorkdir may not recognize — so unit-test
 	// HasProjectMarker + relative top-level filter by temporarily setting HOME.
 
-	oldHome := os.Getenv("HOME")
-	t.Cleanup(func() { _ = os.Setenv("HOME", oldHome) })
-	if err := os.Setenv("HOME", home); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 
 	proj := filepath.Join(home, "myapp")
 	junk := filepath.Join(home, "random-dump")
@@ -401,7 +400,13 @@ func TestNarrowedWorkdirChildrenNotKilledByAncestors(t *testing.T) {
 	// GOPATH root itself is still skipped when workdir is its parent:
 	// walking /root must skip /root/go — the rel=="go" fallback to
 	// isGopathRoot keeps this (literal paths, no FS access needed).
-	if !ShouldSkipDirIn("/root", "/root/go", "go") {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if !ShouldSkipDirIn(home, filepath.Join(home, "go"), "go") {
+		t.Error("$HOME/go must be skipped under the home workdir")
+	}
+	if runtime.GOOS != "windows" && !ShouldSkipDirIn("/root", "/root/go", "go") {
 		t.Error("GOPATH root /root/go must still be skipped when workdir is /root")
 	}
 
@@ -720,6 +725,9 @@ func TestExcludeDirsGlobMetaRulesAreLiteral(t *testing.T) {
 		"bang":      false,
 	}
 	for name, want := range skip {
+		if runtime.GOOS == "windows" && strings.Contains(name, `\`) {
+			continue
+		}
 		p := mkdir(name)
 		if got := ShouldSkipDirIn(wd, p, filepath.Base(p)); got != want {
 			t.Errorf("ShouldSkipDirIn(%q) = %v, want %v", name, got, want)
@@ -849,6 +857,9 @@ func TestExcludeDirsPosixClassRules(t *testing.T) {
 		{"keep", false},
 		{"src", false},
 	} {
+		if runtime.GOOS == "windows" && strings.Contains(c.rel, `\`) {
+			continue
+		}
 		p := mkdir(c.rel)
 		if got := ShouldSkipDirIn(wd, p, filepath.Base(p)); got != c.skip {
 			t.Errorf("ShouldSkipDirIn(%q) = %v, want %v", c.rel, got, c.skip)
@@ -894,6 +905,9 @@ func TestRgExcludeGlobStarSuffixBadSyntax(t *testing.T) {
 		{"foo", false},
 		{"src", false},
 	} {
+		if runtime.GOOS == "windows" && strings.ContainsAny(c.name, `*\`) {
+			continue
+		}
 		p := filepath.Join(wd, filepath.FromSlash(c.name))
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			t.Fatal(err)
@@ -1052,7 +1066,7 @@ func TestBuiltinSkipGlobs(t *testing.T) {
 			found = true
 		}
 	}
-	if !found {
+	if runtime.GOOS != "windows" && !found {
 		t.Errorf("GOPATH parent root /root must emit /go anchor, got %v", g2)
 	}
 	// $HOME too.

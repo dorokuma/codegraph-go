@@ -126,6 +126,7 @@ func TestCleanupArtifactsRemovesWhenIdentityMatches(t *testing.T) {
 // runtime's unlink-on-close is disabled so the guarded cleanup is the only
 // socket removal).
 func TestStopAfterDirSwapLeavesSymlinkTargetClean(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	cg := CodeGraphDir(root)
 	if err := os.MkdirAll(cg, 0o700); err != nil {

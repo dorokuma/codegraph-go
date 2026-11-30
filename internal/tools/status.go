@@ -143,12 +143,11 @@ func ToolStatus(ctx context.Context, database *db.DB, workdirs []string, workdir
 		}
 		if !found {
 			// Normalize: try exact, suffix, and prefix (for project-level queries like "codegraph-go")
-			norm := filepath.Clean(args.Path)
-			if !strings.HasSuffix(norm, string(filepath.Separator)) {
-				norm += string(filepath.Separator)
-			}
+			query := filepath.ToSlash(args.Path)
+			prefix := strings.TrimRight(filepath.ToSlash(filepath.Clean(args.Path)), "/") + "/"
 			for _, f := range files {
-				if f == args.Path || strings.HasSuffix(f, args.Path) || strings.HasPrefix(f, norm) {
+				f = filepath.ToSlash(f)
+				if f == query || strings.HasSuffix(f, query) || strings.HasPrefix(f, prefix) {
 					b.WriteString(fmt.Sprintf("%s: indexed\n", args.Path))
 					found = true
 					break

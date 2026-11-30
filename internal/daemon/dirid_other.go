@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package daemon
 
@@ -7,7 +7,13 @@ package daemon
 // removal behaves exactly as before this change. The .codegraph symlink
 // jail (cgdir.Ensure, run by Start and db.Open) remains the guard line.
 
-type dirIdentity struct{}
+// dev/ino stay present (always zero) so the fingerprint fields in LockInfo and
+// the comparisons in lock.go compile unchanged on this platform. Two zero
+// pairs always compare equal, which is exactly the intended degradation.
+type dirIdentity struct {
+	dev uint64
+	ino uint64
+}
 
 func statDirIdentity(dir string) (*dirIdentity, error) { return &dirIdentity{}, nil }
 

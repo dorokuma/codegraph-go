@@ -42,7 +42,7 @@ func (s *Server) toolCalleesBodyFallback(ctx context.Context, root string, datab
 	rgDef.Args = append(rgDef.Args, rgRoots...)
 	// Streamed + capped: the old rg.Output() loaded the whole match set into
 	// memory before the per-definition loop (audit medium).
-	defLines, _, err := rgOutputLines(rgDef, 2000, 1<<20)
+	defLines, _, err := rgOutputLines(rgCtx, rgDef, 2000, 1<<20)
 	if err != nil || len(defLines) == 0 {
 		if err != nil {
 			// err != nil with a non-exit-1 code means rg itself is broken (not
@@ -61,7 +61,7 @@ func (s *Server) toolCalleesBodyFallback(ctx context.Context, root string, datab
 		rgDefFallback.Args = append(rgDefFallback.Args, rgExcludeArgs(root, false)...)
 		rgDefFallback.Dir = root
 		rgDefFallback.Args = append(rgDefFallback.Args, rgRoots...)
-		defLines, _, err = rgOutputLines(rgDefFallback, 2000, 1<<20)
+		defLines, _, err = rgOutputLines(fallbackCtx, rgDefFallback, 2000, 1<<20)
 		if err != nil {
 			return nil, nil, fmt.Errorf("rg definitions fallback: %w", err)
 		}

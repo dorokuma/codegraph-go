@@ -1,43 +1,61 @@
-name: windows-probe
-
-# 探底用途：在 Windows runner 上把真实的编译/测试错误清单跑出来。
-# 不改 main，不合入；阶段 1 的改动完成后本文件可以删掉或并进 ci.yml。
-
+name: Windows native
 on:
   workflow_dispatch:
+  pull_request:
   push:
-    branches:
-      - ci/windows-probe
-
+    branches: [main, master, ci/windows-probe]
+  release:
+    types: [published]
+permissions:
+  contents: read
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      CGO_ENABLED: '1'
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-
-      - name: go version
-        run: go version
-
-      - name: build
-        run: go build ./...
-
-      - name: vet
-        if: always()
+      - name: Install ripgrep
+        run: choco install ripgrep --yes --no-progress
+      - name: Verify ripgrep
+        run: rg --version
+      - name: Vet
         run: go vet ./...
-
-      - name: build cli (windows/amd64)
-        if: always()
-        run: go build -o codegraph-go.exe ./cmd/codegraph-go
-
-      - name: smoke
-        if: always()
-        run: .\codegraph-go.exe version
-
-      - name: test
-        if: always()
-        run: go test ./... -count=1
+      - name: Test
+        run: go test -count=1 ./...
+      - name: Build Windows amd64
+        run: go build -trimpath -o codegraph-go-windows-amd64.exe ./cmd/codegraph-go
+      - name: Verify native stdio and single writer
+        run: python scripts/windows_smoke.py codegraph-go-windows-amd64.exe
+      - name: Checksum
+        shell: bash
+        run: sha256sum codegraph-go-windows-amd64.exe > codegraph-go-windows-amd64.exe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-amd64
+          path: |
+            codegraph-go-windows-amd64.exe
+            codegraph-go-windows-amd64.exe.sha256
+  linux:
+    if: github.event_name == 'release'
+    uses: ./.github/workflows/ci.yml
+  publish:
+    if: github.event_name == 'release'
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-amd64
+      - name: Attach verified executable and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum -c codegraph-go-windows-amd64.exe.sha256
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" codegraph-go-windows-amd64.exe codegraph-go-windows-amd64.exe.sha256

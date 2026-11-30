@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,7 +121,7 @@ func TestRgExcludeArgsFiltersMatches(t *testing.T) {
 			t.Fatalf("rg: %v", err)
 		}
 	}
-	got := string(out)
+	got := filepath.ToSlash(string(out))
 
 	wantHit := []string{
 		"src/main.go",
@@ -309,6 +311,9 @@ func TestRgExcludeArgsWeirdRulesAgreeWithWalker(t *testing.T) {
 	// literal a[\\] glob excludes exactly the literal dir `a\` while
 	// keeping `src` searchable (see below).
 	candidates = append(candidates, `a\`)
+	if runtime.GOOS == "windows" {
+		candidates = slices.DeleteFunc(candidates, func(name string) bool { return strings.ContainsAny(name, `\?*`) })
+	}
 	for _, d := range candidates {
 		p := filepath.Join(root, filepath.FromSlash(d))
 		if err := os.MkdirAll(p, 0o755); err != nil {

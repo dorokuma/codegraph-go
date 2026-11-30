@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -132,11 +134,17 @@ func TestResolvePathSymlinkEscape(t *testing.T) {
 	}
 	evil := filepath.Join(ws, "evil")
 	if err := os.Symlink(outside, evil); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	good := filepath.Join(ws, "good")
 	inner := filepath.Join(ws, "sub")
 	if err := os.Symlink(inner, good); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 
@@ -318,13 +326,14 @@ func TestResolveProjectDefaultAndNearest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.closeProjectCache()
+	defer s.releaseProject(root)
 	if root != other {
 		t.Fatalf("nearest other = %q want %q", root, other)
 	}
 	if database == defDB {
 		t.Fatal("should open a different DB for other project")
 	}
-	s.closeProjectCache()
 
 	// unindexed path (no .codegraph anywhere up the tree → error before the
 	// workdir whitelist even applies)
@@ -565,6 +574,7 @@ func TestExtraWatcherStartFailureRecordedForStatus(t *testing.T) {
 	s.BgWg.Add(1)
 	backgroundIndexAndWatch(s, false)
 
+	defer s.closeProjectCache()
 	if !s.ExtraWatcherStartFailed[extra] {
 		t.Fatalf("extra watcher start failure must be recorded per root, got %v (primary WatcherStartFailed=%v)", s.ExtraWatcherStartFailed, s.WatcherStartFailed.Load())
 	}

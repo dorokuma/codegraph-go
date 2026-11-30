@@ -252,12 +252,12 @@ func TestResolveIndexedFile(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
-	workdir := "/workspace/myproj"
+	workdir := t.TempDir()
 	files := []string{
-		"/workspace/myproj/pkg/util/helper.go",
-		"/workspace/myproj/cmd/app/main.go",
-		"/workspace/myproj/internal/db/main.go",
-		"/outside/workspace/secret.go",
+		filepath.Join(workdir, "pkg/util/helper.go"),
+		filepath.Join(workdir, "cmd/app/main.go"),
+		filepath.Join(workdir, "internal/db/main.go"),
+		filepath.Join(t.TempDir(), "secret.go"),
 	}
 	for _, f := range files {
 		if err := database.UpsertFile(f, 100, 1000.0); err != nil {
@@ -269,7 +269,7 @@ func TestResolveIndexedFile(t *testing.T) {
 
 	// 1. Exact match within workdir
 	res, cands, err := resolveIndexedFile(ctx, database, workdir, "pkg/util/helper.go")
-	if err != nil || res != "/workspace/myproj/pkg/util/helper.go" || len(cands) != 0 {
+	if err != nil || res != files[0] || len(cands) != 0 {
 		t.Fatalf("exact match: got res=%q cands=%v err=%v", res, cands, err)
 	}
 

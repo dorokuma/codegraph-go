@@ -286,7 +286,7 @@ func terminateStaleViaPidfd(fd int, info *LockInfo, projectRoot, pidPath string)
 // historical inline signal section of KillStaleDaemon; kill(2) allocates no
 // pidfd, so the fallback leaks nothing on Go 1.24+ Linux either.
 func terminateStaleViaKill(info *LockInfo, projectRoot, pidPath string) error {
-	if serr := syscall.Kill(info.PID, syscall.SIGTERM); serr != nil {
+	if serr := killProcess(info.PID, false); serr != nil {
 		// The process may have died between the probe and the signal.
 		if !IsProcessAlive(info.PID) {
 			ClearStaleLock(pidPath, info.PID)
@@ -306,7 +306,7 @@ func terminateStaleViaKill(info *LockInfo, projectRoot, pidPath string) error {
 		}
 		return err
 	}
-	if serr := syscall.Kill(info.PID, syscall.SIGKILL); serr != nil {
+	if serr := killProcess(info.PID, true); serr != nil {
 		// Died between the probe and the signal.
 		if !IsProcessAlive(info.PID) {
 			ClearStaleLock(pidPath, info.PID)
@@ -566,35 +566,6 @@ func procCmdline(pid int) string {
 // as "identity unverified" (fail closed).
 func procExe(pid int) (string, error) {
 	return os.Readlink(fmt.Sprintf("/proc/%d/exe", pid))
-}
-
-// IsProcessAlive probes pid with kill(2) signal 0 — zero fd allocation;
-// avoids Go 1.24+ os.FindProcess, which opens a pidfd per call on Linux and
-// never releases it here, so the PPID watchdog (one probe per tick, default
-// 5s) leaked one fd per tick per process (unbounded). Semantics: nil →
-// alive; ESRCH → dead; EPERM → alive (a process we may not signal, e.g. not
-// ours); any other error is treated conservatively as alive so a lock is
-// never stolen on uncertainty.
-func IsProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, syscall.Signal(0))
-	if err == nil {
-		return true
-	}
-	// ESRCH → dead; EPERM → alive but not ours
-	var errno syscall.Errno
-	if errors.As(err, &errno) {
-		if errno == syscall.ESRCH {
-			return false
-		}
-		if errno == syscall.EPERM {
-			return true
-		}
-	}
-	// Unknown error: be conservative (treat as alive) so we never steal a lock.
-	return true
 }
 
 // RewriteLock atomically replaces the pidfile body (holder must own the lock).

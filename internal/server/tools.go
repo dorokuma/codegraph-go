@@ -441,7 +441,7 @@ func (s *Server) toolSearch(ctx context.Context, _ *mcp.CallToolRequest, args se
 		}, nil, nil
 	}
 	perFile := searchPerFileCap(args.MaxResults)
-	outLines, err := rgEachRoot(roots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, roots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			fmt.Sprintf("--max-count=%d", perFile),
@@ -569,7 +569,7 @@ func (s *Server) toolFiles(ctx context.Context, _ *mcp.CallToolRequest, args fil
 	rg.Args = append(rg.Args, rgExcludeArgs(projRoot, false)...)
 	rg.Dir = projRoot
 	rg.Args = append(rg.Args, searchRoot)
-	lines, _, err := rgOutputLines(rg, args.Max, rgMaxOutputBytes)
+	lines, _, err := rgOutputLines(ctx, rg, args.Max, rgMaxOutputBytes)
 	if err != nil {
 		if len(lines) == 0 {
 			return nil, nil, fmt.Errorf("rg files: %w", err)
@@ -585,7 +585,7 @@ func (s *Server) toolFiles(ctx context.Context, _ *mcp.CallToolRequest, args fil
 	for _, l := range lines {
 		rel, err := filepath.Rel(searchRoot, l)
 		if err == nil {
-			fmt.Fprintln(&b, rel)
+			fmt.Fprintln(&b, filepath.ToSlash(rel))
 		}
 	}
 	text := truncateOutput(b.String(), defaultOutputChars)
@@ -749,7 +749,7 @@ func (s *Server) toolCallers(ctx context.Context, _ *mcp.CallToolRequest, args n
 	if rgCap > 200 {
 		rgCap = 200
 	}
-	outLines, err := rgEachRoot(searchRoots, rgCap, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, searchRoots, rgCap, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			"--fixed-strings",
@@ -839,7 +839,7 @@ func (s *Server) toolImpact(ctx context.Context, _ *mcp.CallToolRequest, args na
 			Content: []mcp.Content{&mcp.TextContent{Text: "no call edges in the graph; " + homeModeRefuseRg}},
 		}, nil, nil
 	}
-	outLines, err := rgEachRoot(searchRoots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, searchRoots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			"--fixed-strings", "-c", "-w")

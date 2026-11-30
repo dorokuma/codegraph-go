@@ -40,7 +40,11 @@ func TestValidateWorkdirsSiblingPrefixRejected(t *testing.T) {
 	if err == nil {
 		t.Fatal("sibling prefix /root-other must be rejected")
 	}
-	if !strings.Contains(err.Error(), "/root-other") {
+	offender, errAbs := filepath.Abs("/root-other")
+	if errAbs != nil {
+		t.Fatal(errAbs)
+	}
+	if !strings.Contains(err.Error(), fmt.Sprintf("%q", offender)) {
 		t.Fatalf("error must name the offending workdir: %v", err)
 	}
 }
@@ -62,7 +66,9 @@ func TestValidateWorkdirsPartialViolation(t *testing.T) {
 		t.Fatal("partial violation must be rejected")
 	}
 	msg := err.Error()
-	if !strings.Contains(msg, "/opt/evil") || !strings.Contains(msg, "/root") {
+	offender, _ := filepath.Abs("/opt/evil")
+	root, _ := filepath.Abs("/root")
+	if !strings.Contains(msg, fmt.Sprintf("%q", offender)) || !strings.Contains(msg, fmt.Sprintf("%q", root)) {
 		t.Fatalf("error must name both the offender and the roots: %v", msg)
 	}
 	if !strings.Contains(msg, "refusing to start") {

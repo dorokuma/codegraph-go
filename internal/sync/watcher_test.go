@@ -9,9 +9,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -553,6 +555,9 @@ func TestProcessPendingSymlinkSkipsIndex(t *testing.T) {
 	}
 	lnk := filepath.Join(dir, "link.go")
 	if err := os.Symlink(real, lnk); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	w.pending[lnk] = &pendingEntry{since: time.Now()}
@@ -641,6 +646,9 @@ func TestProcessPendingSymlinkClearsIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink("/nonexistent-target-outside", src); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 

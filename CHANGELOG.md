@@ -5,6 +5,10 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+- Windows uses slash-separated index paths for status, files and affected results. Directory exclusion globs preserve escapes across platforms, and cancelled ripgrep searches report cancellation.
+
+- Windows amd64 now runs the native stdio server in direct mode, with a per-index Windows file lock. Published releases include the executable and its SHA-256 checksum.
+
 ## [0.9.16] - 2026-11-24
 
 ### Fixed
