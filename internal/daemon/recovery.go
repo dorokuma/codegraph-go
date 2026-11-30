@@ -364,10 +364,7 @@ func invisibleHolderHoldsLock(root string) bool {
 	}
 	defer f.Close()
 	if err := filelock.Try(f); err != nil {
-		if filelock.Held(err) {
-			return true
-		}
-		return false
+		return filelock.Held(err)
 	}
 	_ = filelock.Unlock(f)
 	return false
