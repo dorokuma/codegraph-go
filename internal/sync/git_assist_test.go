@@ -150,7 +150,10 @@ func TestGitDirtySourceFilesSubdir(t *testing.T) {
 // TestGitDirtySourceFilesRename verifies that a git rename surfaces BOTH the
 // old path (to drop from the index) and the new path (to index).
 func TestGitDirtySourceFilesRename(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	run := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command(args[0], args[1:]...)

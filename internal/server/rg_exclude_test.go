@@ -110,7 +110,7 @@ func TestRgExcludeArgsFiltersMatches(t *testing.T) {
 
 	args := append([]string{"--line-number", "--no-heading", "--color=never", "--fixed-strings"},
 		rgExcludeArgs(root, false)...)
-	args = append(args, "--", "needle", root)
+	args = append(args, "--", "needle", rgSearchPath(root, root))
 	cmd := exec.Command("rg", args...)
 	// "/"-anchored globs resolve against the child cwd, same contract the
 	// production call sites honour (cmd.Dir = project root).

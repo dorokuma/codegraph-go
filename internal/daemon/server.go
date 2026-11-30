@@ -130,7 +130,7 @@ func (d *Daemon) Start() error {
 	dirID := &dirIdentity{dev: cgID.Dev, ino: cgID.Ino}
 	d.dirID = dirID
 	log.Printf("daemon start: .codegraph dir identity dev=%d ino=%d (also recorded in the pidfile)", dirID.dev, dirID.ino)
-	candidates := SocketCandidates(d.root)
+	candidates := startSocketCandidates(d.root)
 	if len(candidates) == 0 {
 		return errNoSocketSupport
 	}
@@ -656,6 +656,8 @@ func (d *Daemon) removeArtifact(path string) {
 // failures (audit medium: a chmod failure must abort Start, never accept on
 // an over-permissive socket).
 var chmodSocket = os.Chmod
+
+var startSocketCandidates = SocketCandidates
 
 // maxSessions caps concurrent MCP sessions per daemon. Generous for real
 // use (one client per host agent); bounds fd/goroutine growth from a

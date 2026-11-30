@@ -17,10 +17,19 @@ import (
 	"github.com/dorokuma/codegraph-go/internal/sync"
 )
 
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestResolvePath(t *testing.T) {
 	// resolvePathIn now rejects nonexistent targets (no ghost paths handed to
 	// rg), so the workspace and the resolved paths must exist on disk.
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "workdir")
 	if err := os.MkdirAll(filepath.Join(ws, "subdir", "nested"), 0o755); err != nil {
 		t.Fatal(err)
@@ -60,7 +69,7 @@ func TestResolvePath(t *testing.T) {
 // path — rg would otherwise exit with status 2 ("No such file or
 // directory"). Existing subdirectories must still resolve.
 func TestResolvePathInPerRootGhostPath(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "codegraph-go")
 	if err := os.MkdirAll(filepath.Join(ws, "internal", "server"), 0o755); err != nil {
 		t.Fatal(err)
@@ -103,7 +112,7 @@ func TestResolvePathInPerRootGhostPath(t *testing.T) {
 // e.g. /root) with an existing project subdirectory must keep resolving
 // project-level queries like search path=codegraph-go.
 func TestResolvePathInMainLibProjectPrefix(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "workdir")
 	proj := filepath.Join(ws, "codegraph-go")
 	if err := os.MkdirAll(filepath.Join(proj, "internal"), 0o755); err != nil {
@@ -123,7 +132,7 @@ func TestResolvePathInMainLibProjectPrefix(t *testing.T) {
 func TestResolvePathSymlinkEscape(t *testing.T) {
 	// B6/W8: a symlink inside the workspace pointing outside must be rejected
 	// by resolvePath/resolvePathIn (search/files/explore all go through it).
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	outside := filepath.Join(base, "outside")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)

@@ -1,9 +1,21 @@
 package server
 
 import (
+	"path/filepath"
+
 	"github.com/dorokuma/codegraph-go/internal/config"
 	"github.com/dorokuma/codegraph-go/internal/extraction"
 )
+
+// rgSearchPath gives rg a path relative to its working directory, so globs
+// never see ancestor components or a Windows drive prefix.
+func rgSearchPath(root, target string) string {
+	rel, err := filepath.Rel(root, target)
+	if err != nil {
+		return target
+	}
+	return rel
+}
 
 // rgExcludeArgs converts the full directory-exclusion rule set into rg
 // negative --glob arguments so rg-based tool paths (search / files /

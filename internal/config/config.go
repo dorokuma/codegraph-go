@@ -358,7 +358,7 @@ func WorkdirAllowlist(configFile string) []string {
 				roots := make([]string, 0, len(wc.Workdirs))
 				for _, wd := range wc.Workdirs {
 					if wd = expandPath(wd); wd != "" {
-						roots = append(roots, wd)
+						roots = append(roots, canonical(wd))
 					}
 				}
 				if len(roots) > 0 {
@@ -386,6 +386,11 @@ func canonical(p string) string {
 	}
 	if rp, err := filepath.EvalSymlinks(abs); err == nil && rp != "" {
 		return rp
+	}
+	if _, err := os.Lstat(abs); os.IsNotExist(err) {
+		if parent := filepath.Dir(abs); parent != abs {
+			return filepath.Join(canonical(parent), filepath.Base(abs))
+		}
 	}
 	return abs
 }
