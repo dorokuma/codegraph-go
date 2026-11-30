@@ -54,7 +54,7 @@ codegraph(action="impact", name="ResolveAllContext")
 | 🕸️ **A real call graph, not blind `grep`** | `explore` / `callers` / `callees` / `impact` / `affected` / `communities` resolve upstream and downstream context in a single call |
 | 🧰 **One tool, one schema** | 10+ graph, search and note capabilities routed through a single `codegraph(action=…)` tool — fewer schema tokens in every prompt |
 | 🌐 **24 languages · 19 frameworks · 7 bridges** | Tree-sitter AST for 15 languages, Vue/Svelte/Astro SFC parsing, 6 regex fallbacks — plus cross-language edges through CGo, Python ctypes, React Native, Swift↔Objective-C and more |
-| 🔄 **Shared daemon, 2-second sync** | One process per project owns `.codegraph/codegraph.db`; thin stdio proxies attach over a Unix socket, SHA-256 content hashing skips unchanged files, and a daemon whose worktree was deleted exits on its own |
+| 🔄 **Unix shared daemon, 2-second sync** | One process per project owns `.codegraph/codegraph.db`; thin stdio proxies attach over a Unix socket, SHA-256 content hashing skips unchanged files, and a daemon whose worktree was deleted exits on its own |
 | 🧠 **Cross-session memory for AI** | `store_fact` / `search_facts` pin findings, decisions and constraints to real symbols — facts survive full index rebuilds |
 | 📦 **Single binary, zero services** | Embedded pure-Go SQLite — no external database, no daemon you have to babysit, works offline |
 
@@ -72,6 +72,24 @@ CGO_ENABLED=1 go build -o codegraph-go ./cmd/codegraph-go
 # Put it on PATH
 cp codegraph-go ~/.local/bin/codegraph-go
 ```
+
+### Native Windows (amd64)
+
+Choose a tag whose [Release assets](https://github.com/dorokuma/codegraph-go/releases) include both files below. Run this in a new directory in PowerShell.
+
+```powershell
+$tag = Read-Host "Release tag (vX.Y.Z)"
+$exe = "codegraph-go-windows-amd64.exe"
+$base = "https://github.com/dorokuma/codegraph-go/releases/download/$tag"
+Invoke-WebRequest "$base/$exe.sha256" -OutFile "$exe.sha256" -ErrorAction Stop
+Invoke-WebRequest "$base/$exe" -OutFile $exe -ErrorAction Stop
+$expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split "\s+")[0]
+if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+```
+
+Install ripgrep separately and confirm `rg --version` works on the MCP client’s PATH. Set the client’s stdio command to the absolute path of the verified `.exe`. For example, use the arguments `-config C:/cg/config.yaml -workdir C:/src/app` with `workdirs: ["C:/src/app"]` in that YAML file. Windows runs the server directly. One process owns each project index, including during queries. Close that client before opening another against the same index.
+
+The `Windows native` workflow stores the pair in the `windows-amd64` Actions artifact for review. Publishing a GitHub Release (`release.published`) from a tag containing the workflow triggers the Windows and Linux checks. After both pass, the workflow verifies the checksum and attaches the pair to that release at the paths above. A branch push, PR, manual run or tag push alone does not attach release assets.
 
 ### 2. Connect to your MCP client
 
@@ -97,7 +115,7 @@ args = ["-workdir", "/path/to/your/project"]
 ```
 
 > [!TIP]
-> On first contact with a new repo the server creates `.codegraph/codegraph.db`, indexes the project, and a shared daemon keeps it incrementally in sync (2s debounce, SHA-256 gated). Nothing to configure.
+> On first contact with a new repo the server creates `.codegraph/codegraph.db`, indexes the project, and on Unix a shared daemon keeps it incrementally in sync (2s debounce, SHA-256 gated). Nothing to configure.
 
 ## Available Actions
 

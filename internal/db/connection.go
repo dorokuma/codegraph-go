@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 
 	"github.com/dorokuma/codegraph-go/internal/cgdir"
 
@@ -97,14 +97,17 @@ func Open(workdir string) (db *DB, err error) {
 	if lerr != nil {
 		return nil, fmt.Errorf("open lock file: %w", lerr)
 	}
-	if ferr := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
+	if ferr := filelock.Try(lockFile); ferr != nil {
 		_ = lockFile.Close()
+		if !filelock.Held(ferr) {
+			return nil, fmt.Errorf("lock index: %w", ferr)
+		}
 		return nil, fmt.Errorf("%w%s: %w", ErrIndexInUse, lockHolderHint(dir), ferr)
 	}
 	// Every error path below must release the lock before returning.
 	defer func() {
 		if err != nil {
-			_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+			_ = filelock.Unlock(lockFile)
 			_ = lockFile.Close()
 		}
 	}()
@@ -259,7 +262,7 @@ func (d *DB) Close() error {
 	}
 	if d.lockFile != nil {
 		// LOCK_UN + close releases the A1 process lock so the next Open wins.
-		_ = syscall.Flock(int(d.lockFile.Fd()), syscall.LOCK_UN)
+		_ = filelock.Unlock(d.lockFile)
 		_ = d.lockFile.Close()
 		d.lockFile = nil
 	}
@@ -321,7 +324,10 @@ func sqliteFileDSN(dbPath string) string {
 		"#", "%23",
 		"&", "%26",
 		" ", "%20",
-	).Replace(dbPath)
+	).Replace(filepath.ToSlash(dbPath))
+	if filepath.VolumeName(dbPath) != "" && !strings.HasPrefix(esc, "/") {
+		esc = "/" + esc
+	}
 	// file:///abs/path form: "file://" + "/abs/..." → three slashes.
 	return "file://" + esc + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 }

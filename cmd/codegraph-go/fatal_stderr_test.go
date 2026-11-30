@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -16,6 +19,9 @@ import (
 func buildCodegraphBinary(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "codegraph-go")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	pkgDir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
@@ -36,7 +42,7 @@ func runInitFatal(t *testing.T, bin, home, config, root string) (int, string) {
 	t.Helper()
 	cmd := exec.Command(bin, "init", root)
 	cmd.Dir = t.TempDir() // isolate the ./codegraph-config.yaml lookup
-	env := append(os.Environ(), "HOME="+home)
+	env := append(os.Environ(), "HOME="+home, "USERPROFILE="+home)
 	if config != "" {
 		env = append(env, "CODEGRAPH_CONFIG="+config)
 	}
@@ -72,6 +78,9 @@ func TestFatalInitSymlinkStderrNonEmpty(t *testing.T) {
 		}
 	}
 	if err := os.Symlink(target, filepath.Join(proj, ".codegraph")); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	// Dedicated config: workdirs = [proj], so the allowlist check passes and

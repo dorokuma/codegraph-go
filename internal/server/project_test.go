@@ -2,11 +2,11 @@ package server
 
 import (
 	"fmt"
+	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"testing"
 
 	"github.com/dorokuma/codegraph-go/internal/db"
@@ -17,6 +17,7 @@ import (
 func broadHome(t *testing.T, base string) {
 	t.Helper()
 	t.Setenv("HOME", base)
+	t.Setenv("USERPROFILE", base)
 }
 
 // writeProjectDir creates a directory that looks like an indexed project
@@ -246,7 +247,7 @@ func TestResolveProjectOpenFailureRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := filelock.Try(lockFile); err != nil {
 		t.Fatal(err)
 	}
 

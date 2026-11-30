@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -158,8 +159,12 @@ func TestSpawnDetachedDaemonLogOpenFailureFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("CG_B5_EISDIR_BLIND_SPAWN an unopenable daemon.log must fail SpawnDetached closed, not spawn a child whose output is discarded")
 	}
-	if !errors.Is(err, syscall.EISDIR) {
-		t.Fatalf("the error must carry the open failure errno EISDIR, got: %v", err)
+	want := error(syscall.EISDIR)
+	if runtime.GOOS == "windows" {
+		want = os.ErrPermission
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("the error must carry the open failure errno %v, got: %v", want, err)
 	}
 	if !strings.Contains(err.Error(), logPath) || !strings.Contains(err.Error(), root) {
 		t.Fatalf("the error must name the daemon log path and the target root, got: %v", err)

@@ -18,6 +18,7 @@ import (
 
 // Two clients attach to one daemon; both see the same hello pid (single writer).
 func TestDaemonTwoClientsSamePID(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -127,6 +128,7 @@ func TestTwoWritersLockArbitration(t *testing.T) {
 }
 
 func TestDaemonIdleExit(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	_ = os.MkdirAll(CodeGraphDir(root), 0o755)
 	t.Setenv(EnvIdleTimeoutMS, "150")
@@ -181,6 +183,7 @@ func TestDaemonIdleExit(t *testing.T) {
 // (clients can fall back to direct / spawn a fresh daemon), and the error
 // must reach the RunAsDaemon caller so the process exits non-zero.
 func TestRunAsDaemonOnReadyFailureStopsAndReleasesLock(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -250,6 +253,7 @@ func TestHelloVersionMismatch(t *testing.T) {
 // fresh spawn under a recreated path. The workdir liveness watch must end it
 // at the next tick, but never in the middle of a live session.
 func TestDaemonExitsWhenWorkdirRemoved(t *testing.T) {
+	requireUnixDaemon(t)
 	oldInterval := rootLivenessInterval
 	rootLivenessInterval = 20 * time.Millisecond
 	t.Cleanup(func() { rootLivenessInterval = oldInterval })
@@ -338,6 +342,7 @@ func TestDaemonExitsWhenWorkdirRemoved(t *testing.T) {
 // handshake is parked, must refuse while a session is live, and must
 // succeed cleanly once everything has drained.
 func TestDaemonStopIfIdleDoesNotCutInFlightOrHandshakingSession(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -489,6 +494,7 @@ func TestDaemonStopIfIdleDoesNotCutInFlightOrHandshakingSession(t *testing.T) {
 // this test fails at the "still alive" assertion (daemon exits on the
 // first idle window).
 func TestDaemonIdleDefersDuringBackgroundWork(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)

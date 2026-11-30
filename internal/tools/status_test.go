@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/dorokuma/codegraph-go/internal/db"
@@ -136,7 +137,7 @@ func TestToolStatusPerRootWorkdirSelfReference(t *testing.T) {
 	database.UpsertFile("cmd/main.go", 100, 1000.0)
 	database.UpsertFile("internal/tools/status.go", 200, 2000.0)
 
-	workdir := "/repo/codegraph-go"
+	workdir := filepath.Join(t.TempDir(), "codegraph-go")
 
 	// Basename query (the real per-root failure case).
 	result, err := ToolStatus(context.Background(), database, []string{workdir}, workdir, StatusArgs{Path: "codegraph-go"}, nil, 0)
@@ -178,7 +179,7 @@ func TestToolStatusMainLibProjectPrefix(t *testing.T) {
 	database.UpsertFile("codegraph-go/cmd/main.go", 100, 1000.0)
 	database.UpsertFile("codegraph-go/internal/tools/status.go", 200, 2000.0)
 
-	workdir := "/root"
+	workdir := t.TempDir()
 	result, err := ToolStatus(context.Background(), database, []string{workdir}, workdir, StatusArgs{Path: "codegraph-go"}, nil, 0)
 	if err != nil {
 		t.Fatalf("tool status: %v", err)

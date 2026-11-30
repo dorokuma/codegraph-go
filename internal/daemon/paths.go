@@ -12,8 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 // PackageVersion is the wire-facing version. Proxy and daemon must match exactly.
@@ -117,12 +115,10 @@ func EncodeLock(info LockInfo) []byte {
 // non-regular leaf, read error) returns ok=false — callers degrade to
 // their "no pidfile" verdict, never a panic source.
 func readRegularPidfile(path string) (raw []byte, ok bool) {
-	fd, err := unix.Open(path,
-		unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	f, err := openReadNoFollow(path)
 	if err != nil {
 		return nil, false
 	}
-	f := os.NewFile(uintptr(fd), path)
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		_ = f.Close()

@@ -628,6 +628,7 @@ func TestToolExploreHomePathProject(t *testing.T) {
 	}
 	t.Cleanup(func() { homeDB.Close() })
 	s := &Server{Workdir: base, Workdirs: []string{base}, Database: homeDB}
+	defer s.closeProjectCache()
 	result, _, err := s.toolExplore(context.Background(), nil, exploreArgs{
 		Query: "Alpha",
 		Path:  "myrepo",
@@ -1088,6 +1089,7 @@ func TestToolCallersImpactDashLeadingName(t *testing.T) {
 // dead extra-root watcher was invisible in status.
 func TestToolStatusExtraRootWatcherObservability(t *testing.T) {
 	s, _ := setupToolServer(t)
+	defer s.closeProjectCache()
 	extra := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(extra, ".codegraph"), 0o755); err != nil {
 		t.Fatal(err)

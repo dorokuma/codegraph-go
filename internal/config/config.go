@@ -377,8 +377,8 @@ func WorkdirAllowlist(configFile string) []string {
 }
 
 // canonical resolves p to an absolute path with symlinks evaluated, matching
-// the canonicalization done in cmd/codegraph-go/main.go. When EvalSymlinks
-// fails (e.g. the path does not exist) the absolute path is kept.
+// the canonicalization done in cmd/codegraph-go/main.go. For missing tails,
+// resolve the existing prefix before comparing it with the authority roots.
 func canonical(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
@@ -386,6 +386,11 @@ func canonical(p string) string {
 	}
 	if rp, err := filepath.EvalSymlinks(abs); err == nil && rp != "" {
 		return rp
+	}
+	if _, err := os.Lstat(abs); os.IsNotExist(err) {
+		if parent := filepath.Dir(abs); parent != abs {
+			return filepath.Join(canonical(parent), filepath.Base(abs))
+		}
 	}
 	return abs
 }

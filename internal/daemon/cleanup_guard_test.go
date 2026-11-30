@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -126,6 +127,7 @@ func TestCleanupArtifactsRemovesWhenIdentityMatches(t *testing.T) {
 // runtime's unlink-on-close is disabled so the guarded cleanup is the only
 // socket removal).
 func TestStopAfterDirSwapLeavesSymlinkTargetClean(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	cg := CodeGraphDir(root)
 	if err := os.MkdirAll(cg, 0o700); err != nil {
@@ -236,27 +238,29 @@ func TestRunAsDaemonStartFailureSkipsRemovalAfterDirSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	swapped := false
-	oldChmod := chmodSocket
-	chmodSocket = func(name string, mode os.FileMode) error {
-		// Swap .codegraph at the exact point Start uses it: the identity is
-		// already recorded, the injected failure is about to propagate.
-		if !swapped {
-			swapped = true
-			if err := os.Rename(cg, cg+".real"); err != nil {
-				return err
-			}
-			if err := os.Symlink(evil, cg); err != nil {
-				return err
-			}
-			t.Cleanup(func() { _ = os.Remove(cg) })
+	startFailure := fmt.Errorf("injected chmod failure")
+	swap := func() {
+		if err := os.Rename(cg, cg+".real"); err != nil {
+			t.Fatal(err)
 		}
-		return fmt.Errorf("injected chmod failure")
+		if err := os.Symlink(evil, cg); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(cg) })
 	}
-	defer func() { chmodSocket = oldChmod }()
-
-	if err := RunAsDaemon(root, func(context.Context, io.ReadWriteCloser) error { return nil }, nil); err == nil {
-		t.Fatal("RunAsDaemon must fail when Start fails")
+	if len(SocketCandidates(root)) == 0 {
+		// Direct-mode platforms fail after fingerprinting but before bind.
+		old := startSocketCandidates
+		defer func() { startSocketCandidates = old }()
+		startSocketCandidates = func(string) []string { swap(); return nil }
+		startFailure = errNoSocketSupport
+	} else {
+		old := chmodSocket
+		defer func() { chmodSocket = old }()
+		chmodSocket = func(string, os.FileMode) error { swap(); return startFailure }
+	}
+	if err := RunAsDaemon(root, func(context.Context, io.ReadWriteCloser) error { return nil }, nil); !errors.Is(err, startFailure) {
+		t.Fatalf("expected %v, got %v", startFailure, err)
 	}
 
 	// The guard, not a bare path removal, handled the pidfile: nothing in

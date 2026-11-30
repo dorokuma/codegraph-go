@@ -492,11 +492,11 @@ func numberSourceLines(body string, startLine int) string {
 }
 
 func pathWithinRoot(root, target string) (string, bool) {
-	root = filepath.Clean(root)
-	target = filepath.Clean(target)
 	if root == "" || target == "" {
 		return "", false
 	}
+	root = filepath.Clean(root)
+	target = filepath.Clean(target)
 	rel, err := filepath.Rel(root, target)
 	if err != nil {
 		return "", false

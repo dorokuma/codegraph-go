@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -142,7 +143,9 @@ func TestToolAffectedSamePackageTests(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
-	workdir := "/workdir"
+	workdir := t.TempDir()
+	fileAPath := filepath.Join(workdir, "pkg", "a.go")
+	fileCPath := filepath.Join(workdir, "other", "c.go")
 
 	// Populate the files table with workdir-relative paths (real indexer keys).
 	// Same-package test files don't import their own package, so the import-
@@ -163,14 +166,14 @@ func TestToolAffectedSamePackageTests(t *testing.T) {
 	// Set up import relationships: other/c.go imports pkg/a.
 	// a_test.go (same dir as a.go) does NOT import pkg/a — this is the core
 	// of the bug: same-package tests are invisible to FindImporters BFS.
-	fileA, _ := database.UpsertNode(&db.Node{Kind: db.KindFile, Name: "/workdir/pkg/a.go", File: "/workdir/pkg/a.go", Line: 0})
-	fileC, _ := database.UpsertNode(&db.Node{Kind: db.KindFile, Name: "/workdir/other/c.go", File: "/workdir/other/c.go", Line: 0})
+	fileA, _ := database.UpsertNode(&db.Node{Kind: db.KindFile, Name: fileAPath, File: fileAPath, Line: 0})
+	fileC, _ := database.UpsertNode(&db.Node{Kind: db.KindFile, Name: fileCPath, File: fileCPath, Line: 0})
 	// fileToPackage for /workdir/pkg/a.go returns "pkg" (fallback: base dir name
 	// when no go.mod exists). The import edge target node must match exactly.
 	pkgA, _ := database.UpsertNode(&db.Node{Kind: "module", Name: "pkg", File: "pkg", Line: 0})
 
-	database.UpsertEdge(&db.Edge{SourceID: fileA, TargetID: pkgA, Kind: db.EdgeImports, File: "/workdir/pkg/a.go", Line: 1})
-	database.UpsertEdge(&db.Edge{SourceID: fileC, TargetID: pkgA, Kind: db.EdgeImports, File: "/workdir/other/c.go", Line: 1})
+	database.UpsertEdge(&db.Edge{SourceID: fileA, TargetID: pkgA, Kind: db.EdgeImports, File: fileAPath, Line: 1})
+	database.UpsertEdge(&db.Edge{SourceID: fileC, TargetID: pkgA, Kind: db.EdgeImports, File: fileCPath, Line: 1})
 
 	result, err := ToolAffected(context.Background(), database, workdir, AffectedArgs{
 		Files: []string{"pkg/a.go"},

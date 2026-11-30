@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -335,6 +336,9 @@ func main() {
 	//     path, hang up and exit
 	//  3. CODEGRAPH_NO_DAEMON=1 → direct embedded mode
 	//  4. else try proxy to shared daemon (spawn if needed); fallback direct
+	if runtime.GOOS == "windows" && (daemon.Internal() || cfg.WarmDaemon) {
+		fatalf("Windows supports direct stdio mode only")
+	}
 	if daemon.Internal() {
 		if err := server.RunDaemonProcess(cfg); err != nil {
 			slog.Error("daemon process failed", "error", err)
@@ -354,23 +358,12 @@ func main() {
 		flushAndExit(0)
 		return
 	}
-	if daemon.OptOut() {
-		slog.Info("mode=direct (CODEGRAPH_NO_DAEMON)")
-		// S4: fail fast with the canonical "database in use" error and exit
-		// code (same wording as checkDirectFallbackSafe) when another process
-		// holds the index, instead of a raw Open error from inside RunDirect.
-		// G2: CODEGRAPH_NO_DAEMON is already set here, so the message must not
-		// suggest setting it again.
-		if database, err := db.Open(cfg.Workdir); err != nil {
+	if runtime.GOOS == "windows" || daemon.OptOut() {
+		slog.Info("mode=direct")
+		if err := server.RunDirect(cfg); err != nil {
 			err = dbInUseError(err, false)
 			fmt.Fprintf(os.Stderr, "codegraph-go: %v\n", err)
 			slog.Error("direct mode blocked", "error", err)
-			flushAndExit(1)
-		} else {
-			_ = database.Close()
-		}
-		if err := server.RunDirect(cfg); err != nil {
-			slog.Error("runDirect failed", "error", err)
 			flushAndExit(1)
 		}
 		return

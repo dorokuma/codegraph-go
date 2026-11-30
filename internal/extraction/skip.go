@@ -2,6 +2,7 @@ package extraction
 
 import (
 	"os"
+	globpath "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -259,13 +260,14 @@ func ShouldSkipDir(path, name string) bool {
 // emitting "." would exclude the search root and ".." its parent;
 // a legal name like "..foo" is untouched).
 //
-// Normalization, in order: TrimSpace + ToSlash, detect the leading
+// Rules use slash-separated glob syntax with backslash escapes on every OS.
+// Trim whitespace, detect the leading
 // "./" or "/" anchor, strip the anchor plus every remaining leading
 // '/' ("//", ".//a"), then collapse every trailing '/' ("a//" → "a").
 // anchored is decided on the raw rule — "./a//" stays anchored even
 // after the trailing run is stripped.
 func normalizeExcludeRule(raw string) (pat string, anchored bool, ok bool) {
-	pat = filepath.ToSlash(strings.TrimSpace(raw))
+	pat = strings.TrimSpace(raw)
 	anchored = strings.HasPrefix(pat, "./") || strings.HasPrefix(pat, "/")
 	if anchored {
 		// Strip "./" once, then every remaining leading '/': "///" and
@@ -365,7 +367,7 @@ func matchesUserExcludeDirs(workdirAbs, pathAbs, name string) bool {
 			if name == pat {
 				return true
 			}
-			if ok, err := filepath.Match(pat, name); err == nil && ok {
+			if ok, err := globpath.Match(pat, name); err == nil && ok {
 				return true
 			}
 			continue
@@ -388,7 +390,7 @@ func matchesUserExcludeDirs(workdirAbs, pathAbs, name string) bool {
 		if rel == pat || strings.HasPrefix(rel, pat+"/") {
 			return true
 		}
-		if ok, mErr := filepath.Match(pat, rel); mErr == nil && ok {
+		if ok, mErr := globpath.Match(pat, rel); mErr == nil && ok {
 			return true
 		}
 	}
@@ -548,7 +550,7 @@ func RgExcludeGlobs(pattern string) []string {
 	// the literal translation alongside (or instead of) the wildcard one.
 	needLiteral := false
 	if isValidGoPattern(pat) {
-		if ok, mErr := filepath.Match(pat, pat); mErr == nil && !ok {
+		if ok, mErr := globpath.Match(pat, pat); mErr == nil && !ok {
 			needLiteral = true
 		}
 	}
@@ -648,7 +650,7 @@ func isValidGoPattern(pat string) bool {
 		// matchChunk — the syntax pass runs even on a failed match,
 		// so a malformed class / dangling escape still reports
 		// ErrBadPattern against the empty name.
-		if _, err := filepath.Match(chunk, ""); err != nil {
+		if _, err := globpath.Match(chunk, ""); err != nil {
 			return false
 		}
 		// rest[0] == '*': loop back to strip the next star run.
