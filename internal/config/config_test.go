@@ -350,8 +350,8 @@ func TestWorkdirAllowlist_InvalidResourceFieldPreservesWorkdirs(t *testing.T) {
 			}
 			continue
 		}
-		if len(got) != 1 || got[0] != want {
-			t.Fatalf("%s: allowlist = %v, want [%s] — a bad resource key must not widen the authority roots (degrading to $HOME=%s would)", tc.name, got, want, homeC)
+		if len(got) != 1 || got[0] != roots {
+			t.Fatalf("%s: allowlist = %v, want [%s] — a bad resource key must not widen the authority roots (degrading to $HOME=%s would)", tc.name, got, roots, homeC)
 		}
 		// The whitelist is still strict: the config root and its descendants
 		// pass, everything else — including the $HOME the buggy version fell

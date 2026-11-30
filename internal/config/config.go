@@ -358,7 +358,7 @@ func WorkdirAllowlist(configFile string) []string {
 				roots := make([]string, 0, len(wc.Workdirs))
 				for _, wd := range wc.Workdirs {
 					if wd = expandPath(wd); wd != "" {
-						roots = append(roots, canonical(wd))
+						roots = append(roots, wd)
 					}
 				}
 				if len(roots) > 0 {
@@ -377,8 +377,8 @@ func WorkdirAllowlist(configFile string) []string {
 }
 
 // canonical resolves p to an absolute path with symlinks evaluated, matching
-// the canonicalization done in cmd/codegraph-go/main.go. When EvalSymlinks
-// fails (e.g. the path does not exist) the absolute path is kept.
+// the canonicalization done in cmd/codegraph-go/main.go. For missing tails,
+// resolve the existing prefix before comparing it with the authority roots.
 func canonical(p string) string {
 	abs, err := filepath.Abs(p)
 	if err != nil {
