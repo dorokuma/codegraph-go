@@ -418,6 +418,9 @@ func TestNewMCPServerOnlyCodegraphTool(t *testing.T) {
 	if srv == nil {
 		t.Fatal("nil server")
 	}
+	if NewMCPServer(s) == nil {
+		t.Fatal("NewMCPServer returned nil")
+	}
 
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	ss, err := srv.Connect(ctx, serverTransport, nil)
@@ -448,6 +451,9 @@ func TestNewMCPServerOnlyCodegraphTool(t *testing.T) {
 	publishedActions := []string{
 		"explore", "search", "files", "node", "callers", "callees", "impact",
 		"status", "affected", "communities", "store_fact", "search_facts",
+	}
+	if !reflect.DeepEqual(codegraphActions, publishedActions) {
+		t.Fatalf("codegraphActions=%v want %v", codegraphActions, publishedActions)
 	}
 
 	actionProp := codegraphInputSchema.Properties["action"]

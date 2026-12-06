@@ -5,7 +5,7 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
-### Docs
+### Changed
 - **盲测精简文档并新增架构契约守卫**：删除 `.agents/notes/*`、`.agents/evidence/*`、`README*.md`、`CONTRIBUTING.md`、`scripts/notes-index.sh` 等历史文档，并将 `AGENTS.md` 收敛为最小核心约束与发版红线；新增架构/契约守卫测试（`TestArchGuardGoModSQLite`、`TestArchGuardCmdLayering`、`TestNewMCPServerOnlyCodegraphTool`）。历史条目引用的已删文档可通过 `git show 92dfc11:<path>` 查阅。
 
 ### Fixed
