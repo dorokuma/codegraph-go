@@ -95,6 +95,9 @@ func TestArchGuardGoModSQLite(t *testing.T) {
 
 // TestArchGuardCmdLayering enforces that cmd/codegraph-go/*.go entrypoints do
 // not directly import DB/SQLite, tree-sitter, or MCP SDK internals.
+// Scope boundary: this guard only checks the four forbidden import prefixes/paths
+// inside cmd/codegraph-go/*.go and does not represent full layering enforcement
+// across the repository.
 func TestArchGuardCmdLayering(t *testing.T) {
 	root := findRepoRoot(t)
 	cmdDir := filepath.Join(root, "cmd", "codegraph-go")
