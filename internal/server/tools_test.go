@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/dorokuma/codegraph-go/internal/daemon"
@@ -410,12 +411,77 @@ func TestToolCodegraphMissingAction(t *testing.T) {
 
 func TestNewMCPServerOnlyCodegraphTool(t *testing.T) {
 	s, _ := setupToolServer(t)
-	srv := NewMCPServer(s)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	srv := NewMCPServerWithAuth(s, daemon.WriteAuth{Allowed: true, Reason: "test"}, nil)
 	if srv == nil {
 		t.Fatal("nil server")
 	}
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+
+	listed, err := cs.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(listed.Tools) != 1 || listed.Tools[0].Name != "codegraph" {
+		names := make([]string, len(listed.Tools))
+		for i, tool := range listed.Tools {
+			names[i] = tool.Name
+		}
+		t.Fatalf("expected exactly one tool named \"codegraph\", got %v", names)
+	}
+
+	actionProp := codegraphInputSchema.Properties["action"]
+	if actionProp == nil {
+		t.Fatal("codegraphInputSchema missing \"action\" property")
+	}
+	gotEnum := make([]string, len(actionProp.Enum))
+	for i, v := range actionProp.Enum {
+		str, ok := v.(string)
+		if !ok {
+			t.Fatalf("codegraphInputSchema action enum[%d] = %T, want string", i, v)
+		}
+		gotEnum[i] = str
+	}
+	if !reflect.DeepEqual(gotEnum, codegraphActions) {
+		t.Fatalf("codegraphInputSchema action enum = %v, want %v", gotEnum, codegraphActions)
+	}
+
+	// Verify the wire-serialized schema returned by tools/list matches as well.
+	rawSchema, err := json.Marshal(listed.Tools[0].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal wire InputSchema: %v", err)
+	}
+	var wireSchema struct {
+		Properties struct {
+			Action struct {
+				Enum []string `json:"enum"`
+			} `json:"action"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(rawSchema, &wireSchema); err != nil {
+		t.Fatalf("unmarshal wire InputSchema: %v", err)
+	}
+	if !reflect.DeepEqual(wireSchema.Properties.Action.Enum, codegraphActions) {
+		t.Fatalf("wire action enum = %v, want %v", wireSchema.Properties.Action.Enum, codegraphActions)
+	}
+
 	// Smoke: dispatcher path used by MCP registration stays wired.
-	_, _, err := s.toolCodegraph(context.Background(), nil, codegraphArgs{Action: "status"})
+	_, _, err = s.toolCodegraph(ctx, nil, codegraphArgs{Action: "status"})
 	if err != nil {
 		t.Fatal(err)
 	}
