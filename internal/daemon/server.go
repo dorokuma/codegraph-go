@@ -217,7 +217,14 @@ func (d *Daemon) Start() error {
 	// Deliberately NOT tracked by d.wg: this goroutine calls Stop, and Stop
 	// waits for d.wg — joining the watchdog into its own wait group would
 	// deadlock the shutdown it is trying to start.
-	go d.watchRootLiveness()
+	//
+	// Snapshot rootLivenessInterval before spawning the goroutine: because this
+	// watchdog is untracked by d.wg, an early Stop (e.g. onReady failure) can
+	// return while the goroutine is still starting; reading the package var
+	// inside the goroutine would race with a subsequent test mutating it.
+	if interval := rootLivenessInterval; interval > 0 {
+		go d.watchRootLiveness(interval)
+	}
 	return nil
 }
 
@@ -235,8 +242,7 @@ var rootLivenessInterval = 15 * time.Second
 // window (or the next tick with no clients) ends the process. Stop runs
 // synchronously here and the goroutine returns right after it — which is why
 // Start must not join this goroutine into d.wg (Stop waits for d.wg).
-func (d *Daemon) watchRootLiveness() {
-	interval := rootLivenessInterval
+func (d *Daemon) watchRootLiveness(interval time.Duration) {
 	if interval <= 0 {
 		return
 	}
