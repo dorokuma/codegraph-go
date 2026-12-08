@@ -312,6 +312,146 @@ func scanNodeRefs(rows *sql.Rows) ([]NodeRef, error) {
 	return out, rows.Err()
 }
 
+// GetCallersLightContext is like GetCallersWithKindContext but selects only
+// pre-body core columns (ID, Kind, Name, File, call-site Line, EdgeKind),
+// omitting nodes.body, docstring, signature, and post-body metadata so SQLite
+// never reads overflow pages when callers only need location and kind.
+func (d *DB) GetCallersLightContext(ctx context.Context, nodeID int64) ([]NodeRef, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	rows, err := d.conn.QueryContext(ctx, `
+		SELECT n.id, n.kind, n.name, n.file,
+			CASE WHEN e.line > 0 THEN e.line ELSE n.line END,
+			e.kind
+		FROM edges e
+		JOIN nodes n ON n.id = e.source_id
+		WHERE e.target_id = ? AND e.kind IN `+structuralEdgeSQL+`
+		ORDER BY n.id, e.line LIMIT ?
+	`, nodeID, graphQueryRowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanLightNodeRefs(rows)
+}
+
+// GetCalleesLightContext is like GetCalleesWithKindContext but selects only
+// pre-body core columns (ID, Kind, Name, File, Line, EdgeKind), omitting
+// nodes.body, docstring, signature, and post-body metadata.
+func (d *DB) GetCalleesLightContext(ctx context.Context, nodeID int64) ([]NodeRef, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	rows, err := d.conn.QueryContext(ctx, `
+		SELECT n.id, n.kind, n.name, n.file, n.line, e.kind
+		FROM edges e
+		JOIN nodes n ON n.id = e.target_id
+		WHERE e.source_id = ? AND e.kind IN `+structuralEdgeSQL+`
+		ORDER BY n.id LIMIT ?
+	`, nodeID, graphQueryRowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanLightNodeRefs(rows)
+}
+
+func scanLightNodeRefs(rows *sql.Rows) ([]NodeRef, error) {
+	var out []NodeRef
+	for rows.Next() {
+		var n NodeRef
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Name, &n.File, &n.Line, &n.EdgeKind); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+// CallerLight holds the minimal caller fields (ID + File) needed by multi-hop
+// impact traversal without reading nodes.body overflow pages.
+type CallerLight struct {
+	ID   int64
+	File string
+}
+
+// callerBatchChunkSize caps SQLite IN (?,...) parameters per query well below
+// SQLITE_MAX_VARIABLE_NUMBER.
+const callerBatchChunkSize = 500
+
+// GetCallersBatchLightContext fetches lightweight caller hits (ID + File) for
+// multiple target node IDs in chunks of at most callerBatchChunkSize, grouped
+// by target_id in (n.id, e.line) order with per-target graphQueryRowLimit cap.
+func (d *DB) GetCallersBatchLightContext(ctx context.Context, targetIDs []int64) (map[int64][]CallerLight, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(targetIDs) == 0 {
+		return nil, nil
+	}
+
+	seen := make(map[int64]struct{}, len(targetIDs))
+	unique := make([]int64, 0, len(targetIDs))
+	for _, id := range targetIDs {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	limit := graphQueryRowLimit
+	out := make(map[int64][]CallerLight, len(unique))
+	for start := 0; start < len(unique); start += callerBatchChunkSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := start + callerBatchChunkSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		if err := d.queryCallersBatchChunk(ctx, unique[start:end], limit, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func (d *DB) queryCallersBatchChunk(ctx context.Context, chunk []int64, perTargetLimit int, out map[int64][]CallerLight) error {
+	args := make([]interface{}, len(chunk))
+	for i, id := range chunk {
+		args[i] = id
+	}
+	placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+	q := `
+		SELECT e.target_id, n.id, n.file
+		FROM edges e
+		JOIN nodes n ON n.id = e.source_id
+		WHERE e.target_id IN (` + placeholders + `) AND e.kind IN ` + structuralEdgeSQL + `
+		ORDER BY e.target_id, n.id, e.line`
+	rows, err := d.conn.QueryContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var targetID, id int64
+		var file string
+		if err := rows.Scan(&targetID, &id, &file); err != nil {
+			return err
+		}
+		if len(out[targetID]) < perTargetLimit {
+			out[targetID] = append(out[targetID], CallerLight{ID: id, File: file})
+		}
+	}
+	return rows.Err()
+}
+
 // GetImpact returns files that reference the given node, with match counts.
 // A3: COUNT(*) counts call sites (one source may hit the node many times);
 // for distinct referencing files use GetFileDependents.

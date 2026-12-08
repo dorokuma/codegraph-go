@@ -2,8 +2,10 @@ package tools
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -283,5 +285,137 @@ func TestContainerMatches(t *testing.T) {
 	segPool = map[string]bool{"nonexistent": true}
 	if containerMatches(node, segPool) {
 		t.Fatal("foo node should not match pool with 'nonexistent'")
+	}
+}
+
+func TestToolImpactGraphDiamondCycleEquivalence(t *testing.T) {
+	dir := t.TempDir()
+	database, err := db.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	_ = database.DisableNodesFTSForTest()
+
+	mkNode := func(name, file string) int64 {
+		id, err := database.UpsertNode(&db.Node{
+			Kind: db.KindFunction, Name: name, File: file, Line: 1,
+			Body: "func " + name + "() {}", Language: "go",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	rootID := mkNode("Root", "root.go")
+	mid1ID := mkNode("Mid1", "mid1.go")
+	mid2ID := mkNode("Mid2", "mid2.go")
+	sharedID := mkNode("Shared", "shared.go")
+	topID := mkNode("Top", "top.go")
+
+	// Diamond (Shared -> Mid1 x2 lines, Shared -> Mid2 via bridge) + multi-level cycles
+	// (Root -> Shared, Mid1 -> Top -> Shared) + >500 frontier fan-in to cross batch chunking.
+	edges := []db.Edge{
+		{SourceID: mid1ID, TargetID: rootID, Kind: db.EdgeCalls, File: "mid1.go", Line: 5},
+		{SourceID: mid2ID, TargetID: rootID, Kind: db.EdgeReferences, File: "mid2.go", Line: 6},
+		{SourceID: sharedID, TargetID: mid1ID, Kind: db.EdgeCalls, File: "shared.go", Line: 10},
+		{SourceID: sharedID, TargetID: mid1ID, Kind: db.EdgeCalls, File: "shared.go", Line: 20},
+		{SourceID: sharedID, TargetID: mid2ID, Kind: db.EdgeBridge, File: "shared.go", Line: 30},
+		{SourceID: topID, TargetID: sharedID, Kind: db.EdgeCalls, File: "top.go", Line: 12},
+		{SourceID: rootID, TargetID: sharedID, Kind: db.EdgeCalls, File: "root.go", Line: 15},
+		{SourceID: mid1ID, TargetID: topID, Kind: db.EdgeCalls, File: "mid1.go", Line: 40},
+	}
+	fanNodes := make([]*db.Node, 505)
+	for i := range fanNodes {
+		fanNodes[i] = &db.Node{
+			Kind: db.KindFunction, Name: fmt.Sprintf("Fan_%d", i),
+			File: fmt.Sprintf("fan/f_%03d.go", i), Line: 1, Language: "go",
+		}
+	}
+	fanIDs, err := database.UpsertNodes(fanNodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, fid := range fanIDs {
+		edges = append(edges, db.Edge{SourceID: fid, TargetID: rootID, Kind: db.EdgeCalls, File: fanNodes[i].File, Line: 3})
+	}
+	if err := database.ReplaceSynthesizedEdges(edges); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyImpact := func(depth int) string {
+		type hit struct {
+			file  string
+			count int
+		}
+		hits := map[string]*hit{}
+		visited := map[int64]bool{rootID: true}
+		q := []struct {
+			id int64
+			d  int
+		}{{rootID, 0}}
+		for len(q) > 0 {
+			cur := q[0]
+			q = q[1:]
+			if cur.d >= depth {
+				continue
+			}
+			callers, err := database.GetCallersWithKindContext(context.Background(), cur.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range callers {
+				h := hits[c.File]
+				if h == nil {
+					h = &hit{file: c.File}
+					hits[c.File] = h
+				}
+				h.count++
+				if !visited[c.ID] {
+					visited[c.ID] = true
+					q = append(q, struct {
+						id int64
+						d  int
+					}{c.ID, cur.d + 1})
+				}
+			}
+		}
+		list := make([]*hit, 0, len(hits))
+		for _, h := range hits {
+			list = append(list, h)
+		}
+		sort.Slice(list, func(i, j int) bool {
+			if list[i].count != list[j].count {
+				return list[i].count > list[j].count
+			}
+			return list[i].file < list[j].file
+		})
+		var b strings.Builder
+		for i, h := range list {
+			if i >= maxGraphResults {
+				fmt.Fprintf(&b, "... (max %d)\n", maxGraphResults)
+				break
+			}
+			fmt.Fprintf(&b, "%s\n", db.RelPath(dir, h.file))
+		}
+		return b.String()
+	}
+
+	for _, d := range []int{1, 2, 3, 4} {
+		got, ok, err := ToolImpactGraph(context.Background(), database, dir, GraphQueryArgs{
+			Name: "Root", Depth: d, MaxResults: maxGraphResults,
+		})
+		if err != nil || !ok {
+			t.Fatalf("depth=%d: ok=%v err=%v", d, ok, err)
+		}
+		if want := legacyImpact(d); got != want {
+			t.Fatalf("depth=%d output mismatch:\ngot:\n%s\nwant:\n%s", d, got, want)
+		}
+	}
+	gotD4, _, _ := ToolImpactGraph(context.Background(), database, dir, GraphQueryArgs{
+		Name: "Root", Depth: 4, MaxResults: 5,
+	})
+	if !strings.HasPrefix(gotD4, "shared.go\nmid1.go\n") {
+		t.Fatalf("expected shared.go (count=3) then mid1.go (count=2) at top of depth=4, got:\n%s", gotD4)
 	}
 }
