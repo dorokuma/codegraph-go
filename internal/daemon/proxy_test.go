@@ -633,3 +633,41 @@ func TestRunProxyDrainTimeoutClosesStuckDaemonConn(t *testing.T) {
 		t.Fatalf("RunProxy hung for %v; drain timeout not applied", elapsed)
 	}
 }
+
+func TestRunProxyImmediatePeerHangupNoStdioRace(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "hangup.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = bufio.NewReader(c).ReadBytes('\n')
+			_ = c.Close()
+		}
+	}()
+
+	for i := 0; i < 24; i++ {
+		t.Run(fmt.Sprintf("iter-%d", i), func(t *testing.T) {
+			_, _, _ = withPipedStdio(t)
+			conn, err := net.Dial("unix", sock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			if _, err := RunProxy(conn, bufio.NewReader(conn), Hello{
+				SocketPath: sock,
+				PID:        os.Getpid(),
+				Codegraph:  PackageVersion,
+			}); err != nil {
+				t.Fatalf("RunProxy: %v", err)
+			}
+		})
+	}
+}

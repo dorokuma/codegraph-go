@@ -290,9 +290,10 @@ func (d *Daemon) ClientCount() int {
 	return d.clients
 }
 
-// Stop gracefully shuts down.
+// Stop gracefully shuts down and blocks until sessions drain and cleanup completes.
 func (d *Daemon) Stop(reason string) {
 	if !d.stopping.CompareAndSwap(false, true) {
+		<-d.stopped
 		return
 	}
 	// Same beginShutdown + listener close + finishShutdown sequence as
@@ -422,7 +423,7 @@ func (d *Daemon) acceptLoop() {
 			log.Printf("daemon accept (permanent #%d): %v", permErrs, err)
 			if permErrs >= 5 {
 				log.Printf("daemon accept: %d consecutive permanent errors, shutting down", permErrs)
-				d.Stop("accept-permanent-failures")
+				go d.Stop("accept-permanent-failures")
 				return
 			}
 			// Exponential backoff: 100ms, 200ms, 400ms, 800ms, 1s cap.
