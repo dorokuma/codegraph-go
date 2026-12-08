@@ -89,23 +89,30 @@ func (w *nonBlockWriter) drain(dst io.Writer) {
 			_, _ = dst.Write(b)
 			w.pending.Add(-1)
 		case ack := <-w.flushCh:
-			w.drainAndAck(dst, ack)
+			if !w.drainAndAck(dst, ack) {
+				return
+			}
 		}
 	}
 }
 
-// drainAndAck writes every queued line, then acknowledges the flush. A line
-// enqueued after the final check is not covered by this ack — Flush only
-// guarantees lines queued before the request.
-func (w *nonBlockWriter) drainAndAck(dst io.Writer, ack chan struct{}) {
+// drainAndAck writes every queued line, then acknowledges the flush. It
+// returns false when w.ch is closed and empty so drain exits instead of
+// spinning on the closed channel. A line enqueued after the final check is not
+// covered by this ack — Flush only guarantees lines queued before the request.
+func (w *nonBlockWriter) drainAndAck(dst io.Writer, ack chan struct{}) bool {
 	for {
 		select {
-		case b := <-w.ch:
+		case b, ok := <-w.ch:
+			if !ok {
+				close(ack)
+				return false
+			}
 			_, _ = dst.Write(b)
 			w.pending.Add(-1)
 		default:
 			close(ack)
-			return
+			return true
 		}
 	}
 }
@@ -130,7 +137,7 @@ func (w *nonBlockWriter) Flush(timeout time.Duration) int {
 	return w.flushLocked(timeout)
 }
 
-// flushLocked is Flush for callers already holding flushMu (Close).
+// flushLocked runs the bounded flush wait while holding flushMu.
 func (w *nonBlockWriter) flushLocked(timeout time.Duration) int {
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -169,27 +176,29 @@ func (w *nonBlockWriter) flushLocked(timeout time.Duration) int {
 	return int(w.pending.Load())
 }
 
-// Close flushes pending lines (bounded by DefaultFlushTimeout) before closing
-// the channel, then waits, bounded again, for the drain goroutine to finish
-// the tail. Without this, a process exiting right after Close raced the
-// asynchronous drain and silently lost buffered lines (the red-team PPID
-// watchdog log loss). Writes after Close are still dropped silently, never
-// panic, so late loggers during shutdown are safe (B8).
+// Close marks the writer closed, closes the buffer channel so the drain
+// goroutine writes every remaining queued line in FIFO order, and waits
+// (bounded by DefaultFlushTimeout) for the drain to finish. Without waiting, a
+// process exiting right after Close raced the asynchronous drain and silently
+// lost buffered lines (the red-team PPID watchdog log loss). Writes after
+// Close are still dropped silently, never panic, so late loggers during
+// shutdown are safe (B8).
 func (w *nonBlockWriter) Close() {
 	w.flushMu.Lock()
-	defer w.flushMu.Unlock()
-	if w.closed.CompareAndSwap(false, true) {
-		// Flush first: the drain goroutine is still alive while the channel
-		// is open, so the ack path works here (see flushLocked).
-		w.flushLocked(DefaultFlushTimeout)
-		w.mu.Lock()
+	w.mu.Lock()
+	if !w.closed.Load() {
+		w.closed.Store(true)
 		close(w.ch)
-		w.mu.Unlock()
 	}
+	w.mu.Unlock()
+	w.flushMu.Unlock()
+
 	// Wait (bounded) for the drain goroutine to finish the tail lines.
+	timer := time.NewTimer(DefaultFlushTimeout)
+	defer timer.Stop()
 	select {
 	case <-w.done:
-	case <-time.After(DefaultFlushTimeout):
+	case <-timer.C:
 	}
 }
 
