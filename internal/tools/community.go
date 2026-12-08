@@ -10,7 +10,6 @@ import (
 
 	"github.com/dorokuma/codegraph-go/internal/db"
 
-	"gonum.org/v1/gonum/graph"
 	"gonum.org/v1/gonum/graph/community"
 	"gonum.org/v1/gonum/graph/simple"
 )
@@ -30,9 +29,10 @@ type CommunityArgs struct {
 // index from pinning the daemon. A var so tests can lower it.
 var maxCommunityNodes = 100_000
 
-// snapshotLoader loads the graph snapshot. A var so tests can verify whether snapshot loading occurred.
-var snapshotLoader = func(database *db.DB) (*db.GraphSnapshot, error) {
-	return database.GetGraphSnapshot()
+// snapshotLoader loads the graph snapshot with context cancellation support.
+// A var so tests can verify whether snapshot loading occurred or inject cancellation.
+var snapshotLoader = func(ctx context.Context, database *db.DB) (*db.GraphSnapshot, error) {
+	return database.GetCommunitySnapshotContext(ctx)
 }
 
 // ctxCheckInterval bounds how often the graph-build loops poll ctx: checking
@@ -96,6 +96,16 @@ type topSymbol struct {
 	WeightedDegree float64 `json:"weightedDegree"`
 }
 
+type edgePairStat struct {
+	weight float64
+	count  int
+}
+
+type commEntry struct {
+	id   int
+	cids []int
+}
+
 // ToolCommunity runs community detection on the project's code graph to identify
 // module/component boundaries. This helps answer global architecture questions
 // like "how is this project organized?" or "what are the main modules?"
@@ -139,7 +149,7 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 		return nil, fmt.Errorf("community detection refused: index has %d nodes (max %d) — the full-graph Louvain pass would take too long; ask the operator to analyze a smaller index", nodeCount, maxCommunityNodes)
 	}
 
-	snapshot, err := snapshotLoader(database)
+	snapshot, err := snapshotLoader(ctx, database)
 	if err != nil {
 		return nil, fmt.Errorf("load graph snapshot: %w", err)
 	}
@@ -157,24 +167,23 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 		return nil, err
 	}
 
-	// Step 2: Build node ID mapping (DB node id → 0-based compact ID for gonum)
-	// and reverse mapping (compact ID → db.Node for output enrichment).
-	nodeIndex := make(map[int64]int64, len(snapshot.Nodes))      // DB node ID → compact ID
-	reverseIndex := make(map[int64]db.Node, len(snapshot.Nodes)) // compact ID → DB node
+	// Step 2: Build node ID mapping (DB node id → 0-based compact ID for gonum;
+	// snapshot.Nodes[cid] serves as O(1) reverse lookup).
+	nodeIndex := make(map[int64]int, len(snapshot.Nodes)) // DB node ID → compact ID
 	g := simple.NewWeightedUndirectedGraph(0, 0)
 	for i, n := range snapshot.Nodes {
 		if err := ctxCheckEvery(ctx, i); err != nil {
 			return nil, err
 		}
-		cid := int64(i)
-		nodeIndex[n.ID] = cid
-		reverseIndex[cid] = n
-		g.AddNode(simple.Node(cid))
+		nodeIndex[n.ID] = i
+		g.AddNode(simple.Node(int64(i)))
 	}
 
-	// Step 3: Add weighted edges.
-	// Filter out 'contains' edges, project directed→undirected, accumulate weight by provenance.
-	edgeWeights := make(map[[2]int64]float64)
+	// Step 3: Single-pass edge scan — filter out 'contains' edges, accumulate
+	// per-node weighted degrees, self-loop counts, and undirected pair weights/counts.
+	edgeWeights := make(map[[2]int64]edgePairStat, len(snapshot.Edges)/2)
+	nodeWeightedDeg := make([]float64, len(snapshot.Nodes))
+	var selfLoopCounts []int
 	for i, e := range snapshot.Edges {
 		if err := ctxCheckEvery(ctx, i); err != nil {
 			return nil, err
@@ -187,26 +196,37 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 		if !sok || !tok {
 			continue
 		}
+		w := weightFor(e.Provenance)
+		nodeWeightedDeg[sid] += w
 		if sid == tid {
+			if selfLoopCounts == nil {
+				selfLoopCounts = make([]int, len(snapshot.Nodes))
+			}
+			selfLoopCounts[sid]++
 			continue
 		}
+		nodeWeightedDeg[tid] += w
 		// Normalize direction for undirected: always use [min,max]
 		if sid > tid {
 			sid, tid = tid, sid
 		}
-		edgeWeights[[2]int64{sid, tid}] += weightFor(e.Provenance)
+		pair := [2]int64{int64(sid), int64(tid)}
+		st := edgeWeights[pair]
+		st.weight += w
+		st.count++
+		edgeWeights[pair] = st
 	}
 
 	totalWeightedEdges := 0
 	i := 0
-	for pair, w := range edgeWeights {
+	for pair, st := range edgeWeights {
 		if err := ctxCheckEvery(ctx, i); err != nil {
 			return nil, err
 		}
 		g.SetWeightedEdge(simple.WeightedEdge{
 			F: simple.Node(pair[0]),
 			T: simple.Node(pair[1]),
-			W: w,
+			W: st.weight,
 		})
 		totalWeightedEdges++
 		i++
@@ -226,39 +246,28 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 	rawCommunities := reduced.Communities()
 
 	// Build a filtered list: communities >= minSize, sorted descending by size.
-	type commEntry struct {
-		id    int
-		nodes []graph.Node
-		dbIDs []int64 // DB node IDs for this community
-	}
 	var commList []commEntry
 	for i, c := range rawCommunities {
 		if len(c) < args.MinSize {
 			continue
 		}
-		dbIDs := make([]int64, len(c))
+		cids := make([]int, len(c))
 		for j, n := range c {
-			dbIDs[j] = reverseIndex[n.ID()].ID
+			cids[j] = int(n.ID())
 		}
-		commList = append(commList, commEntry{id: i, nodes: c, dbIDs: dbIDs})
+		commList = append(commList, commEntry{id: i, cids: cids})
 	}
 	sort.Slice(commList, func(i, j int) bool {
-		return len(commList[i].nodes) > len(commList[j].nodes)
+		return len(commList[i].cids) > len(commList[j].cids)
 	})
 	if len(commList) > args.Max {
 		commList = commList[:args.Max]
 	}
 
-	// Step 5: Enrich each community with statistics. buildCommunityInfo scans
-	// all edges per community (up to maxCommunities × snapshot edges), so it
-	// polls ctx periodically too.
-	infos := make([]CommunityInfo, 0, len(commList))
-	for _, ce := range commList {
-		info, err := buildCommunityInfo(ctx, ce.id, ce.nodes, ce.dbIDs, nodeIndex, reverseIndex, snapshot)
-		if err != nil {
-			return nil, err
-		}
-		infos = append(infos, info)
+	// Step 5: Single-pass O(|edgeWeights|) community statistics enrichment.
+	infos, err := buildCommunityInfos(ctx, commList, edgeWeights, nodeWeightedDeg, selfLoopCounts, snapshot.Nodes)
+	if err != nil {
+		return nil, err
 	}
 
 	// Global modularity Q.
@@ -313,86 +322,71 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 	}, nil
 }
 
-// buildCommunityInfo computes per-community statistics. It returns an error
-// when ctx is canceled mid-scan (the per-community edge pass is O(edges) and
-// can dominate runtime when many communities are reported).
-//
-// Parameters:
-//   - id: community index in the Louvain result
-//   - nodes: community members as graph.Node with compact IDs
-//   - dbIDs: DB node IDs corresponding to each member (same order as nodes)
-//   - nodeIndex: DB node ID → compact ID
-//   - revIndex: compact ID → db.Node
-//   - snapshot: full graph snapshot (for edge scans)
-func buildCommunityInfo(ctx context.Context, id int, nodes []graph.Node, dbIDs []int64,
-	nodeIndex map[int64]int64, revIndex map[int64]db.Node,
-	snapshot *db.GraphSnapshot) (CommunityInfo, error) {
-
-	// Build a set of compact IDs for O(1) membership tests.
-	compactSet := make(map[int64]bool, len(nodes))
-	for _, n := range nodes {
-		compactSet[n.ID()] = true
+// buildCommunityInfos computes statistics for all selected communities in a
+// single pass over edgeWeights rather than scanning all snapshot edges once
+// per community.
+func buildCommunityInfos(ctx context.Context, commList []commEntry,
+	edgeWeights map[[2]int64]edgePairStat, nodeWeightedDeg []float64,
+	selfLoopCounts []int, nodes []db.Node) ([]CommunityInfo, error) {
+	if len(commList) == 0 {
+		return nil, ctx.Err()
 	}
 
-	// Count internal edges and compute weighted degrees for this community.
-	// weightedDeg is keyed by DB node ID so we can look up db.Node later.
-	weightedDeg := make(map[int64]float64)
-	internalEdges := 0
+	commSlot := make([]int, len(nodes))
+	for i := range commSlot {
+		commSlot[i] = -1
+	}
+	internalCounts := make([]int, len(commList))
+	for slot, ce := range commList {
+		for _, cid := range ce.cids {
+			commSlot[cid] = slot
+			if selfLoopCounts != nil {
+				internalCounts[slot] += selfLoopCounts[cid]
+			}
+		}
+	}
 
-	for i, e := range snapshot.Edges {
+	i := 0
+	for pair, st := range edgeWeights {
 		if err := ctxCheckEvery(ctx, i); err != nil {
-			return CommunityInfo{}, err
+			return nil, err
 		}
-		if e.Kind == db.EdgeContains {
-			continue
+		if s0 := commSlot[int(pair[0])]; s0 >= 0 && s0 == commSlot[int(pair[1])] {
+			internalCounts[s0] += st.count
 		}
-		srcC, srcOK := nodeIndex[e.SourceID]
-		tgtC, tgtOK := nodeIndex[e.TargetID]
-		if !srcOK || !tgtOK {
-			continue
-		}
-		// Both endpoints in this community?
-		if compactSet[srcC] && compactSet[tgtC] {
-			internalEdges++
-		}
-		// Accumulate weighted degree (undirected: add to both).
-		if compactSet[srcC] {
-			weightedDeg[e.SourceID] += weightFor(e.Provenance)
-		}
-		if compactSet[tgtC] && e.SourceID != e.TargetID {
-			weightedDeg[e.TargetID] += weightFor(e.Provenance)
-		}
+		i++
 	}
 
-	// Sort community nodes by weighted degree descending (stable for ties).
-	sort.Slice(dbIDs, func(i, j int) bool {
-		wi := weightedDeg[dbIDs[i]]
-		wj := weightedDeg[dbIDs[j]]
+	infos := make([]CommunityInfo, len(commList))
+	for slot, ce := range commList {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		infos[slot] = summarizeCommunity(ce.id, ce.cids, internalCounts[slot], nodeWeightedDeg, nodes)
+	}
+	return infos, nil
+}
+
+func summarizeCommunity(id int, cids []int, internalEdges int, nodeWeightedDeg []float64, nodes []db.Node) CommunityInfo {
+	sort.Slice(cids, func(i, j int) bool {
+		ci, cj := cids[i], cids[j]
+		wi, wj := nodeWeightedDeg[ci], nodeWeightedDeg[cj]
 		if wi != wj {
 			return wi > wj
 		}
-		// Tie-break by name for deterministic output.
-		ni := revIndex[nodeIndex[dbIDs[i]]]
-		nj := revIndex[nodeIndex[dbIDs[j]]]
-		return ni.Name < nj.Name
+		return nodes[ci].Name < nodes[cj].Name
 	})
 
-	// Build top symbols, kind distribution, and file set.
-	topSymbols := make([]topSymbol, 0, len(dbIDs))
+	topSymbols := make([]topSymbol, 0, len(cids))
 	fileSet := make(map[string]int)
 	kindDist := make(map[string]int)
-
-	for _, dbID := range dbIDs {
-		compactID := nodeIndex[dbID]
-		n, ok := revIndex[compactID]
-		if !ok {
-			continue
-		}
+	for _, cid := range cids {
+		n := &nodes[cid]
 		topSymbols = append(topSymbols, topSymbol{
 			Name:           n.Name,
 			File:           n.File,
 			Line:           n.Line,
-			WeightedDegree: weightedDeg[dbID],
+			WeightedDegree: nodeWeightedDeg[cid],
 		})
 		if n.File != "" {
 			fileSet[n.File]++
@@ -402,12 +396,11 @@ func buildCommunityInfo(ctx context.Context, id int, nodes []graph.Node, dbIDs [
 		}
 	}
 
-	// Top files by symbol count.
 	type fileCnt struct {
 		file string
 		cnt  int
 	}
-	var fcList []fileCnt
+	fcList := make([]fileCnt, 0, len(fileSet))
 	for f, c := range fileSet {
 		fcList = append(fcList, fileCnt{file: f, cnt: c})
 	}
@@ -417,7 +410,7 @@ func buildCommunityInfo(ctx context.Context, id int, nodes []graph.Node, dbIDs [
 		}
 		return fcList[i].file < fcList[j].file
 	})
-	topFiles := make([]string, 0, 5)
+	topFiles := make([]string, 0, min(len(fcList), 5))
 	for _, fc := range fcList {
 		topFiles = append(topFiles, filepath.Base(fc.file))
 		if len(topFiles) >= 5 {
@@ -427,10 +420,10 @@ func buildCommunityInfo(ctx context.Context, id int, nodes []graph.Node, dbIDs [
 
 	return CommunityInfo{
 		ID:            id,
-		Size:          len(nodes),
+		Size:          len(cids),
 		InternalEdges: internalEdges,
 		TopSymbols:    topSymbols,
 		TopFiles:      topFiles,
 		KindDist:      kindDist,
-	}, nil
+	}
 }

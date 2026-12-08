@@ -106,3 +106,32 @@ func BenchmarkToolCallersGraph(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkToolCommunity(b *testing.B) {
+	database, dir := buildBenchGraphDB(b, 4000, 60, 4000)
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := ToolCommunity(ctx, database, dir, CommunityArgs{
+			Max:     20,
+			MinSize: 3,
+		})
+		if err != nil || res == nil || len(res.Content) == 0 || res.Content[0].Text == "" {
+			b.Fatalf("community failed: res=%v err=%v", res, err)
+		}
+	}
+}
+
+func BenchmarkToolNodeSummary(b *testing.B) {
+	database, dir := buildBenchGraphDB(b, 4000, 200, 4000)
+	ctx := context.Background()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		res, err := ToolNodeIn(ctx, database, dir, NodeArgs{
+			Name: "Func_0",
+		})
+		if err != nil || res == nil || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "Callers:") {
+			b.Fatalf("node summary failed: res=%v err=%v", res, err)
+		}
+	}
+}

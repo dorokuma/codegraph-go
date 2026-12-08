@@ -377,6 +377,53 @@ func (d *DB) GetNodeByNameContext(ctx context.Context, name string) ([]Node, err
 	return nodes, err
 }
 
+// GetNodeByNamePreBodyLimitedContext finds nodes by name up to limit selecting
+// only pre-body columns (id, kind, name, file, line, end_line) so SQLite skips
+// body overflow pages and post-body metadata, and reports truncation.
+func (d *DB) GetNodeByNamePreBodyLimitedContext(ctx context.Context, name string, limit int) ([]Node, bool, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	if limit <= 0 {
+		limit = getNodeByNameCap
+	}
+	rows, err := d.conn.QueryContext(ctx, `
+		SELECT id, kind, name, file, line, end_line
+		FROM nodes WHERE name = ?
+		ORDER BY id LIMIT ?
+	`, name, limit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	var nodes []Node
+	for rows.Next() {
+		var n Node
+		var endLine sql.NullInt64
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Name, &n.File, &n.Line, &endLine); err != nil {
+			return nil, false, err
+		}
+		n.EndLine = int(endLine.Int64)
+		nodes = append(nodes, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	truncated := len(nodes) > limit
+	if truncated {
+		nodes = nodes[:limit]
+	}
+	return nodes, truncated, nil
+}
+
+// GetNodeByNamePreBodyContext finds nodes by name selecting only pre-body
+// columns, capped at getNodeByNameCap.
+func (d *DB) GetNodeByNamePreBodyContext(ctx context.Context, name string) ([]Node, error) {
+	nodes, _, err := d.GetNodeByNamePreBodyLimitedContext(ctx, name, getNodeByNameCap)
+	return nodes, err
+}
+
 // ForEachNodeByName iterates through all nodes matching name using keyset pagination.
 func (d *DB) ForEachNodeByName(name string, fn func(n Node) error) error {
 	return d.ForEachNodeByNameContext(context.Background(), name, fn)

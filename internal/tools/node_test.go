@@ -355,3 +355,55 @@ func TestToolNodeSymbolsOnlyTruncated(t *testing.T) {
 		t.Fatalf("default source view should not include symbolsOnly truncation notice, got:\n%s", defaultText)
 	}
 }
+
+func TestToolNodeSummaryCapsTrailsAndOmitsBody(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	bigTargetBody := "SECRET_TARGET_BODY\n" + strings.Repeat("x := 1\n", 600)
+	bigNeighborBody := "SECRET_NEIGHBOR_BODY\n" + strings.Repeat("y := 2\n", 600)
+	targetID, err := database.UpsertNode(&db.Node{
+		Kind: db.KindFunction, Name: "Target", File: "/proj/pkg/target.go",
+		Line: 10, EndLine: 30, Body: bigTargetBody, Language: "go",
+	})
+	if err != nil {
+		t.Fatalf("upsert target: %v", err)
+	}
+	for i := 1; i <= 8; i++ {
+		callerID, err := database.UpsertNode(&db.Node{
+			Kind: db.KindFunction, Name: fmt.Sprintf("Caller_%d", i), File: "/proj/pkg/caller.go",
+			Line: 50 + i, EndLine: 60 + i, Body: bigNeighborBody, Language: "go",
+		})
+		if err != nil {
+			t.Fatalf("upsert caller %d: %v", i, err)
+		}
+		calleeID, err := database.UpsertNode(&db.Node{
+			Kind: db.KindFunction, Name: fmt.Sprintf("Callee_%d", i), File: "/proj/pkg/callee.go",
+			Line: 200 + i, EndLine: 210 + i, Body: bigNeighborBody, Language: "go",
+		})
+		if err != nil {
+			t.Fatalf("upsert callee %d: %v", i, err)
+		}
+		if _, err := database.UpsertEdge(&db.Edge{
+			SourceID: callerID, TargetID: targetID, Kind: db.EdgeCalls, File: "/proj/pkg/caller.go", Line: 100 + i,
+		}); err != nil {
+			t.Fatalf("upsert caller edge %d: %v", i, err)
+		}
+		if _, err := database.UpsertEdge(&db.Edge{
+			SourceID: targetID, TargetID: calleeID, Kind: db.EdgeCalls, File: "/proj/pkg/target.go", Line: 15 + i,
+		}); err != nil {
+			t.Fatalf("upsert callee edge %d: %v", i, err)
+		}
+	}
+
+	res, err := ToolNodeIn(context.Background(), database, "/proj", NodeArgs{Name: "Target"})
+	if err != nil {
+		t.Fatalf("ToolNodeIn: %v", err)
+	}
+	want := "pkg/target.go:10\n\n" +
+		"Calls: Callee_1:201, Callee_2:202, Callee_3:203, Callee_4:204, Callee_5:205, Callee_6:206\n" +
+		"Callers: Caller_1:101, Caller_2:102, Caller_3:103, Caller_4:104, Caller_5:105, Caller_6:106\n"
+	if got := res.Content[0].Text; got != want {
+		t.Fatalf("ToolNodeIn summary mismatch:\ngot:\n%s\nwant:\n%s", got, want)
+	}
+}

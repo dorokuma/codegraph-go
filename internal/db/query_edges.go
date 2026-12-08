@@ -317,9 +317,18 @@ func scanNodeRefs(rows *sql.Rows) ([]NodeRef, error) {
 // omitting nodes.body, docstring, signature, and post-body metadata so SQLite
 // never reads overflow pages when callers only need location and kind.
 func (d *DB) GetCallersLightContext(ctx context.Context, nodeID int64) ([]NodeRef, error) {
+	return d.GetCallersLightLimitedContext(ctx, nodeID, graphQueryRowLimit)
+}
+
+// GetCallersLightLimitedContext is the row-capped variant of GetCallersLightContext.
+// When limit <= 0 or limit > graphQueryRowLimit, it clamps to graphQueryRowLimit.
+func (d *DB) GetCallersLightLimitedContext(ctx context.Context, nodeID int64, limit int) ([]NodeRef, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
+	if limit <= 0 || limit > graphQueryRowLimit {
+		limit = graphQueryRowLimit
+	}
 	rows, err := d.conn.QueryContext(ctx, `
 		SELECT n.id, n.kind, n.name, n.file,
 			CASE WHEN e.line > 0 THEN e.line ELSE n.line END,
@@ -328,7 +337,7 @@ func (d *DB) GetCallersLightContext(ctx context.Context, nodeID int64) ([]NodeRe
 		JOIN nodes n ON n.id = e.source_id
 		WHERE e.target_id = ? AND e.kind IN `+structuralEdgeSQL+`
 		ORDER BY n.id, e.line LIMIT ?
-	`, nodeID, graphQueryRowLimit)
+	`, nodeID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -340,16 +349,25 @@ func (d *DB) GetCallersLightContext(ctx context.Context, nodeID int64) ([]NodeRe
 // pre-body core columns (ID, Kind, Name, File, Line, EdgeKind), omitting
 // nodes.body, docstring, signature, and post-body metadata.
 func (d *DB) GetCalleesLightContext(ctx context.Context, nodeID int64) ([]NodeRef, error) {
+	return d.GetCalleesLightLimitedContext(ctx, nodeID, graphQueryRowLimit)
+}
+
+// GetCalleesLightLimitedContext is the row-capped variant of GetCalleesLightContext.
+// When limit <= 0 or limit > graphQueryRowLimit, it clamps to graphQueryRowLimit.
+func (d *DB) GetCalleesLightLimitedContext(ctx context.Context, nodeID int64, limit int) ([]NodeRef, error) {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
+	if limit <= 0 || limit > graphQueryRowLimit {
+		limit = graphQueryRowLimit
+	}
 	rows, err := d.conn.QueryContext(ctx, `
 		SELECT n.id, n.kind, n.name, n.file, n.line, e.kind
 		FROM edges e
 		JOIN nodes n ON n.id = e.target_id
 		WHERE e.source_id = ? AND e.kind IN `+structuralEdgeSQL+`
 		ORDER BY n.id LIMIT ?
-	`, nodeID, graphQueryRowLimit)
+	`, nodeID, limit)
 	if err != nil {
 		return nil, err
 	}
