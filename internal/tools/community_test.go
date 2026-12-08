@@ -358,3 +358,61 @@ func TestCommunityNodeCapRefusal(t *testing.T) {
 		t.Fatal("expected snapshot NOT to be loaded when index exceeds maxCommunityNodes")
 	}
 }
+
+func TestCommunitySinglePassStatsWithLoopsDupsCrossAndContains(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	bigBody := strings.Repeat("// body\n", 512)
+	mkNode := func(name, file string, line int) int64 {
+		id, err := database.UpsertNode(&db.Node{
+			Kind: db.KindFunction, Name: name, File: file, Line: line, Body: bigBody,
+		})
+		if err != nil {
+			t.Fatalf("upsert %s: %v", name, err)
+		}
+		return id
+	}
+	a1 := mkNode("A1", "/proj/a.go", 1)
+	a2 := mkNode("A2", "/proj/a.go", 2)
+	a3 := mkNode("A3", "/proj/a.go", 3)
+	b1 := mkNode("B1", "/proj/b.go", 1)
+	b2 := mkNode("B2", "/proj/b.go", 2)
+	b3 := mkNode("B3", "/proj/b.go", 3)
+
+	edges := []db.Edge{
+		{SourceID: a1, TargetID: a2, Kind: db.EdgeCalls, Line: 10, Provenance: "exact"},
+		{SourceID: a2, TargetID: a1, Kind: db.EdgeReferences, Line: 11, Provenance: "import"},
+		{SourceID: a1, TargetID: a3, Kind: db.EdgeCalls, Line: 12, Provenance: "exact"},
+		{SourceID: a2, TargetID: a3, Kind: db.EdgeCalls, Line: 13, Provenance: "exact"},
+		{SourceID: a1, TargetID: a1, Kind: db.EdgeCalls, Line: 14, Provenance: "exact"},
+		{SourceID: a1, TargetID: a2, Kind: db.EdgeContains, Line: 1, Provenance: "exact"},
+		{SourceID: b1, TargetID: b2, Kind: db.EdgeCalls, Line: 20, Provenance: "exact"},
+		{SourceID: b2, TargetID: b3, Kind: db.EdgeCalls, Line: 21, Provenance: "exact"},
+		{SourceID: b1, TargetID: b3, Kind: db.EdgeCalls, Line: 22, Provenance: "exact"},
+		{SourceID: a1, TargetID: b1, Kind: db.EdgeCalls, Line: 30, Provenance: "heuristic"},
+	}
+	for i := range edges {
+		if _, err := database.UpsertEdge(&edges[i]); err != nil {
+			t.Fatalf("upsert edge %d: %v", i, err)
+		}
+	}
+
+	res, err := ToolCommunity(context.Background(), database, "/proj", CommunityArgs{Max: 10, MinSize: 2})
+	if err != nil {
+		t.Fatalf("ToolCommunity: %v", err)
+	}
+	text := res.Content[0].Text
+	for _, want := range []string{
+		"Total nodes: 6\n",
+		"Total edges (after filter, undirected): 7\n",
+		"3 nodes, 5 internal edges\n",
+		"3 nodes, 3 internal edges\n",
+		"  A1 (a.go:1  w=3.90)\n  A2 (a.go:2  w=2.80)\n  A3 (a.go:3  w=2.00)\n",
+		"  B1 (b.go:1  w=2.10)\n  B2 (b.go:2  w=2.00)\n  B3 (b.go:3  w=2.00)\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("missing %q in community report:\n%s", want, text)
+		}
+	}
+}

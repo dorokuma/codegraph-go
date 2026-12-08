@@ -338,3 +338,79 @@ func (d *DB) GetGraphSnapshot() (*GraphSnapshot, error) {
 
 	return snap, nil
 }
+
+// GetCommunitySnapshotContext loads a narrow pre-body graph snapshot tailored
+// for community detection: only pre-body node columns (id, kind, name, file,
+// line) and clustering edge columns (id, source_id, target_id, kind,
+// provenance), ordered by primary key so SQLite never reads body overflow pages
+// or post-body metadata.
+func (d *DB) GetCommunitySnapshotContext(ctx context.Context) (*GraphSnapshot, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	snap := &GraphSnapshot{}
+
+	nodes, err := d.queryCommunityNodesContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) > graphSnapshotCap {
+		snap.Truncated = true
+		nodes = nodes[:graphSnapshotCap]
+	}
+	snap.Nodes = nodes
+
+	edges, err := d.queryCommunityEdgesContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(edges) > graphSnapshotCap {
+		snap.Truncated = true
+		edges = edges[:graphSnapshotCap]
+	}
+	snap.Edges = edges
+
+	return snap, nil
+}
+
+func (d *DB) queryCommunityNodesContext(ctx context.Context) ([]Node, error) {
+	rows, err := d.conn.QueryContext(ctx, `SELECT id, kind, name, file, line FROM nodes ORDER BY id LIMIT ?`, graphSnapshotCap+1)
+	if err != nil {
+		return nil, fmt.Errorf("query nodes: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Node
+	for rows.Next() {
+		var n Node
+		if err := rows.Scan(&n.ID, &n.Kind, &n.Name, &n.File, &n.Line); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (d *DB) queryCommunityEdgesContext(ctx context.Context) ([]Edge, error) {
+	rows, err := d.conn.QueryContext(ctx, `SELECT id, source_id, target_id, kind, provenance FROM edges ORDER BY id LIMIT ?`, graphSnapshotCap+1)
+	if err != nil {
+		return nil, fmt.Errorf("query edges: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Edge
+	for rows.Next() {
+		var e Edge
+		var provenance sql.NullString
+		if err := rows.Scan(&e.ID, &e.SourceID, &e.TargetID, &e.Kind, &provenance); err != nil {
+			return nil, err
+		}
+		e.Provenance = provenance.String
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
