@@ -1311,3 +1311,104 @@ func TestReadHelloParsesEOFWithoutTrailingNewline(t *testing.T) {
 		t.Fatalf("unexpected hello fields: %+v", h)
 	}
 }
+
+func TestDaemonStartStopRootLivenessIntervalNoRace(t *testing.T) {
+	orig := rootLivenessInterval
+	t.Cleanup(func() { rootLivenessInterval = orig })
+	nop := func(context.Context, io.ReadWriteCloser) error { return nil }
+	for i := 0; i < 16; i++ {
+		rootLivenessInterval = time.Duration(i+1) * 5 * time.Millisecond
+		d := New(t.TempDir(), nop)
+		d.idleAfter = 0
+		if err := d.Start(); err != nil {
+			t.Fatal(err)
+		}
+		d.Stop("cycle")
+		rootLivenessInterval = time.Duration(i+2) * 5 * time.Millisecond
+	}
+}
+
+func TestDaemonStopWaitsForInFlightWatchdogShutdown(t *testing.T) {
+	orig := rootLivenessInterval
+	rootLivenessInterval = 5 * time.Millisecond
+	t.Cleanup(func() { rootLivenessInterval = orig })
+
+	root := filepath.Join(t.TempDir(), "wt")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := New(root, func(context.Context, io.ReadWriteCloser) error { return nil })
+	d.idleAfter = 0
+	if err := d.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	var gateOnce sync.Once
+	d.wg.Add(1)
+	releaseGate := func() { gateOnce.Do(d.wg.Done) }
+	t.Cleanup(releaseGate)
+
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-d.ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("watchRootLiveness did not enter finishShutdown")
+	}
+
+	var stoppedOnReturn atomic.Bool
+	stopDone := make(chan struct{})
+	go func() {
+		d.Stop("concurrent-stop")
+		select {
+		case <-d.stopped:
+			stoppedOnReturn.Store(true)
+		default:
+		}
+		close(stopDone)
+	}()
+
+	select {
+	case <-stopDone:
+		t.Fatal("Stop returned before finishShutdown drained and closed d.stopped")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	releaseGate()
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Stop did not return after drain completed")
+	}
+	if !stoppedOnReturn.Load() {
+		t.Fatal("d.stopped was not closed when Stop returned")
+	}
+}
+
+type permErrListener struct{ calls atomic.Int32 }
+
+func (l *permErrListener) Accept() (net.Conn, error) {
+	l.calls.Add(1)
+	return nil, errors.New("injected permanent accept error")
+}
+func (l *permErrListener) Close() error   { return nil }
+func (l *permErrListener) Addr() net.Addr { return &net.UnixAddr{Name: "perm-err", Net: "unix"} }
+
+func TestAcceptLoopPermanentErrorsNoSelfDeadlock(t *testing.T) {
+	d := New("", func(context.Context, io.ReadWriteCloser) error { return nil })
+	d.idleAfter = 0
+	ln := &permErrListener{}
+	d.listener = ln
+	d.wg.Add(1)
+	go d.acceptLoop()
+
+	select {
+	case <-d.stopped:
+	case <-time.After(3 * time.Second):
+		t.Fatal("acceptLoop deadlocked shutting down after 5 permanent Accept errors")
+	}
+	if got := ln.calls.Load(); got != 5 {
+		t.Fatalf("Accept calls = %d, want 5", got)
+	}
+}
