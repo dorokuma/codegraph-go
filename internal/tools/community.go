@@ -29,9 +29,10 @@ type CommunityArgs struct {
 // index from pinning the daemon. A var so tests can lower it.
 var maxCommunityNodes = 100_000
 
-// snapshotLoader loads the graph snapshot. A var so tests can verify whether snapshot loading occurred.
-var snapshotLoader = func(database *db.DB) (*db.GraphSnapshot, error) {
-	return database.GetCommunitySnapshotContext(context.Background())
+// snapshotLoader loads the graph snapshot with context cancellation support.
+// A var so tests can verify whether snapshot loading occurred or inject cancellation.
+var snapshotLoader = func(ctx context.Context, database *db.DB) (*db.GraphSnapshot, error) {
+	return database.GetCommunitySnapshotContext(ctx)
 }
 
 // ctxCheckInterval bounds how often the graph-build loops poll ctx: checking
@@ -148,7 +149,7 @@ func ToolCommunity(ctx context.Context, database *db.DB, workdir string, args Co
 		return nil, fmt.Errorf("community detection refused: index has %d nodes (max %d) — the full-graph Louvain pass would take too long; ask the operator to analyze a smaller index", nodeCount, maxCommunityNodes)
 	}
 
-	snapshot, err := snapshotLoader(database)
+	snapshot, err := snapshotLoader(ctx, database)
 	if err != nil {
 		return nil, fmt.Errorf("load graph snapshot: %w", err)
 	}

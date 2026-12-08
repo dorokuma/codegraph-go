@@ -1021,10 +1021,10 @@ func (s *Server) toolCommunities(ctx context.Context, _ *mcp.CallToolRequest, ar
 	// deadline than the default 30s, but still bound it (audit high: full-
 	// graph community detection had no timeout at all). The node-count cap
 	// lives in tools.ToolCommunity — the real protection against CPU burn.
-	// Since ToolCommunity polls ctx through the graph-build and enrichment
-	// loops, this deadline now actually aborts a canceled run mid-build
-	// instead of only at the Louvain gates; the non-interruptible remainder
-	// is the DB snapshot SELECT and the gonum Louvain/Q passes themselves.
+	// Since ToolCommunity propagates ctx into GetCommunitySnapshotContext and
+	// polls ctx through the graph-build and enrichment loops, this deadline
+	// aborts a canceled run during DB snapshot SELECTs or mid-build; the only
+	// non-interruptible remainder is the gonum Louvain/Q computation itself.
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	args.Max = clampLimit(args.Max, 20, maxCommunities)

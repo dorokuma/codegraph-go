@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -341,9 +342,9 @@ func TestCommunityNodeCapRefusal(t *testing.T) {
 
 	snapshotLoaded := false
 	oldLoader := snapshotLoader
-	snapshotLoader = func(database *db.DB) (*db.GraphSnapshot, error) {
+	snapshotLoader = func(ctx context.Context, database *db.DB) (*db.GraphSnapshot, error) {
 		snapshotLoaded = true
-		return oldLoader(database)
+		return oldLoader(ctx, database)
 	}
 	defer func() { snapshotLoader = oldLoader }()
 
@@ -414,5 +415,29 @@ func TestCommunitySinglePassStatsWithLoopsDupsCrossAndContains(t *testing.T) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in community report:\n%s", want, text)
 		}
+	}
+}
+
+func TestCommunitySnapshotLoaderPropagatesCancel(t *testing.T) {
+	database, cleanup := setupTestDB(t)
+	defer cleanup()
+
+	n1, _ := database.UpsertNode(&db.Node{Kind: db.KindFunction, Name: "A", File: "/a.go", Line: 1})
+	n2, _ := database.UpsertNode(&db.Node{Kind: db.KindFunction, Name: "B", File: "/b.go", Line: 1})
+	database.UpsertEdge(&db.Edge{SourceID: n1, TargetID: n2, Kind: db.EdgeCalls, Provenance: "exact"})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	oldLoader := snapshotLoader
+	snapshotLoader = func(ctx context.Context, database *db.DB) (*db.GraphSnapshot, error) {
+		cancel()
+		return oldLoader(ctx, database)
+	}
+	defer func() { snapshotLoader = oldLoader }()
+
+	_, err := ToolCommunity(ctx, database, "/workdir", CommunityArgs{MinSize: 1})
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "load graph snapshot") {
+		t.Fatalf("expected load graph snapshot context.Canceled, got: %v", err)
 	}
 }
