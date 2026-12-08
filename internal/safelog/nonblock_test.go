@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -300,5 +302,72 @@ func TestSetupLoggerCleanupFlushes(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out reading flushed stderr")
+	}
+}
+
+func TestCloseDrainsPromptlyWithoutSelfDeadlock(t *testing.T) {
+	var buf syncBuf
+	w := newNonBlockWriter(&buf, 32)
+	for i := 0; i < 16; i++ {
+		_, _ = w.Write([]byte(fmt.Sprintf("p-%02d\n", i)))
+	}
+	r, wp, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	oldStderr, oldSlog, oldOut, oldFlags := os.Stderr, slog.Default(), log.Writer(), log.Flags()
+	os.Stderr = wp
+	defer func() {
+		os.Stderr = oldStderr
+		slog.SetDefault(oldSlog)
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+		_ = wp.Close()
+	}()
+	logger, cleanup := SetupLogger("info")
+	logger.Info("prompt-cleanup")
+	start := time.Now()
+	w.Close()
+	cleanup()
+	elapsed := time.Since(start)
+	_ = wp.Close()
+	pipeOut, _ := io.ReadAll(r)
+	if elapsed >= 200*time.Millisecond {
+		t.Fatalf("Close + cleanup took %v, want < 200ms", elapsed)
+	}
+	if got := strings.Count(buf.String(), "\n"); got != 16 || w.pending.Load() != 0 {
+		t.Fatalf("Close drained %d/16 lines (pending=%d)", got, w.pending.Load())
+	}
+	if !strings.Contains(string(pipeOut), "prompt-cleanup") {
+		t.Fatalf("SetupLogger cleanup lost buffered line: %q", string(pipeOut))
+	}
+
+	g := newGateWriter()
+	gw := newNonBlockWriter(g, 16)
+	_, _ = gw.Write([]byte("head\n"))
+	g.waitEntered(t)
+	for i := 0; i < 16; i++ {
+		_, _ = gw.Write([]byte(fmt.Sprintf("g-%02d\n", i)))
+	}
+	if rem := gw.Flush(15 * time.Millisecond); rem != 17 {
+		t.Fatalf("timed-out Flush shortfall = %d, want 17", rem)
+	}
+	closedCh := make(chan struct{})
+	start = time.Now()
+	go func() {
+		gw.Close()
+		close(closedCh)
+	}()
+	for !gw.closed.Load() {
+		runtime.Gosched()
+	}
+	g.openGate()
+	<-closedCh
+	if d := time.Since(start); d >= 200*time.Millisecond {
+		t.Fatalf("Close after timed-out Flush took %v, want < 200ms", d)
+	}
+	if g.count() != 17 || gw.pending.Load() != 0 {
+		t.Fatalf("drained %d/17 lines (pending=%d)", g.count(), gw.pending.Load())
 	}
 }
