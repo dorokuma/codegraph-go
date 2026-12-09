@@ -516,13 +516,13 @@ func hopIsUnconditionalReadonly(e procHop) bool {
 		return true
 	}
 	env := e.Env
-	if environTruthy(env["CTXMODE_READONLY"]) {
+	if environTruthy(env["DISPATCH_READONLY"]) {
 		return true
 	}
 	if v := strings.TrimSpace(env["PI_ROLE"]); v != "" {
 		return true
 	}
-	if v := strings.TrimSpace(env["CTXMODE_ROLE"]); v != "" && strings.ToLower(v) != "worker" {
+	if v := strings.TrimSpace(env["DISPATCH_ROLE"]); v != "" && strings.ToLower(v) != "worker" {
 		return true
 	}
 	return false
@@ -530,12 +530,12 @@ func hopIsUnconditionalReadonly(e procHop) bool {
 
 // hopIsWorker reports whether this hop's environ declares a worker role.
 func hopIsWorker(e procHop) bool {
-	v := strings.TrimSpace(e.Env["CTXMODE_ROLE"])
+	v := strings.TrimSpace(e.Env["DISPATCH_ROLE"])
 	return v != "" && strings.ToLower(v) == "worker"
 }
 
 // hopIsConditionalReadonly is the SECOND 2a segment: markers that only
-// refuse when NO hop in the checked window declared CTXMODE_ROLE=worker —
+// refuse when NO hop in the checked window declared DISPATCH_ROLE=worker —
 // a dispatched worker launched through a subagent shell keeps those
 // intermediate markers legitimately.
 func hopIsConditionalReadonly(e procHop) bool {
@@ -629,7 +629,7 @@ func terminalIDs(chain []procHop) (string, bool) {
 // runTwoA applies the two-segment read-only scan over the given window and
 // reports (unconditionalHit, conditionalHit, hasWorkerRole). The worker
 // role only counts when declared by a HOST hop (index >= 1): this blocks
-// chain[0] from directly self-declaring CTXMODE_ROLE=worker. It is not a
+// chain[0] from directly self-declaring DISPATCH_ROLE=worker. It is not a
 // proof of real dispatch provenance — a wrapper shell that exports the
 // marker into its own descendants still satisfies the check; the hc
 // parent record is the actual subagent/top-level arbiter.

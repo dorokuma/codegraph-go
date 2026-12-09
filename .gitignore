@@ -3,9 +3,6 @@
 /codegraph-go
 /codegraph-go.bak
 
-# ctxmode session db
-context_mode.db*
-
 # Go build/test artifacts
 *.test
 *.out

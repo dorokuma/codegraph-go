@@ -217,21 +217,21 @@ func TestNoHC_ScoutArgvDenies(t *testing.T) {
 	}
 }
 
-func TestNoHC_CtxmodeReadonlyDenies(t *testing.T) {
+func TestNoHC_DispatchReadonlyDenies(t *testing.T) {
 	f := newFakePeerAuth()
-	f.chain(map[string]string{"CTXMODE_READONLY": "1"}, []string{"pig"})
+	f.chain(map[string]string{"DISPATCH_READONLY": "1"}, []string{"pig"})
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
-		t.Fatalf("CTXMODE_READONLY must deny, got %s", allowMsg(a))
+		t.Fatalf("DISPATCH_READONLY must deny, got %s", allowMsg(a))
 	}
 }
 
 func TestNoHC_NonWorkerRoleDenies(t *testing.T) {
 	f := newFakePeerAuth()
-	f.chain(map[string]string{"CTXMODE_ROLE": "researcher"}, []string{"pig"})
+	f.chain(map[string]string{"DISPATCH_ROLE": "researcher"}, []string{"pig"})
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
-		t.Fatalf("CTXMODE_ROLE=researcher must deny, got %s", allowMsg(a))
+		t.Fatalf("DISPATCH_ROLE=researcher must deny, got %s", allowMsg(a))
 	}
 }
 
@@ -247,9 +247,9 @@ func TestNoHC_SubagentMarkerWithoutWorkerDenies(t *testing.T) {
 func TestNoHC_SubagentMarkerWithWorkerAllows(t *testing.T) {
 	f := newFakePeerAuth()
 	// worker marker on the HOST hop (chain[1]): the peer itself is a
-	// subagent child; its pig/agy host declared CTXMODE_ROLE=worker.
+	// subagent child; its pig/agy host declared DISPATCH_ROLE=worker.
 	f.add(1000, 600, map[string]string{"PI_SUBAGENT": "1"}, []string{"pig"})
-	f.add(600, 0, map[string]string{"CTXMODE_ROLE": "worker"}, []string{"bash"})
+	f.add(600, 0, map[string]string{"DISPATCH_ROLE": "worker"}, []string{"bash"})
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if !a.Allowed {
 		t.Fatalf("worker under PI_SUBAGENT must allow, got %s", allowMsg(a))
@@ -287,30 +287,30 @@ func TestHC_TopLevelCleanAllows(t *testing.T) {
 }
 
 // TestHC_TopLevelReadonlyEnvDenies (observation item 2): a top-level terminal
-// is NOT automatically writable — CTXMODE_ROLE=scout under it still denies.
+// is NOT automatically writable — DISPATCH_ROLE=scout under it still denies.
 func TestHC_TopLevelReadonlyEnvDenies(t *testing.T) {
 	f := newFakePeerAuth()
 	f.statErr = nil
-	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "scout"}, []string{"pig"})
+	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "scout"}, []string{"pig"})
 	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(nil)
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
-		t.Fatalf("CTXMODE_ROLE=scout under top-level terminal must deny, got %s", allowMsg(a))
+		t.Fatalf("DISPATCH_ROLE=scout under top-level terminal must deny, got %s", allowMsg(a))
 	}
 }
 
 func TestHC_TopLevelReadonlyFlagDenies(t *testing.T) {
 	f := newFakePeerAuth()
 	f.statErr = nil
-	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_READONLY": "true"}, []string{"pig"})
+	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_READONLY": "true"}, []string{"pig"})
 	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(nil)
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
-		t.Fatalf("CTXMODE_READONLY under top-level terminal must deny, got %s", allowMsg(a))
+		t.Fatalf("DISPATCH_READONLY under top-level terminal must deny, got %s", allowMsg(a))
 	}
 }
 
@@ -328,8 +328,8 @@ func TestHC_TopLevelScoutArgvDenies(t *testing.T) {
 }
 
 // TestHC_SubagentWorkerAllows (fatal 2a): shell_pid hop carries a dispatch
-// marker ("/tmp/dispatch-") but NO CTXMODE_ROLE, and the lower pig hop has
-// CTXMODE_ROLE=worker — the worker role must override the conditional
+// marker ("/tmp/dispatch-") but NO DISPATCH_ROLE, and the lower pig hop has
+// DISPATCH_ROLE=worker — the worker role must override the conditional
 // marker and allow the write.
 func TestHC_SubagentWorkerAllows(t *testing.T) {
 	f := newFakePeerAuth()
@@ -339,7 +339,7 @@ func TestHC_SubagentWorkerAllows(t *testing.T) {
 	// middle shell_pid 500? No — shell_pid must be an ANCESTOR of peer.
 	// peer(1000) -> pig-host(600) -> shell(500). Put dispatch marker AND the
 	// worker role on the host hop 600 (S2: only chain[1:] may declare it).
-	f.add(600, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "worker"}, []string{"sh", "/tmp/dispatch-run"})
+	f.add(600, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "worker"}, []string{"sh", "/tmp/dispatch-run"})
 	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(&parent)
@@ -379,7 +379,7 @@ func TestHC_WorkerTaskbookAllows(t *testing.T) {
 		map[string]string{"HC_TERMINAL_ID": "t2zx"},
 		[]string{"pig", "implement: the --name role-scout and --agent oracle markers are denied to non-workers"},
 	)
-	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "worker"}, []string{"bash"})
+	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "worker"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(&parent)
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
@@ -391,13 +391,13 @@ func TestHC_WorkerTaskbookAllows(t *testing.T) {
 // ---------- malformed terminal.get (should-fix item 2) ----------
 
 func TestHC_MalformedRecordsDeny(t *testing.T) {
-	// The host hop (chain[1]) carries CTXMODE_ROLE=worker so that even a
+	// The host hop (chain[1]) carries DISPATCH_ROLE=worker so that even a
 	// SUBAGENT-shaped record reaching the parent decision would have been
 	// allowed — any deny below is therefore caused by the malformed record
 	// itself, not by a missing worker role (S1: no false-green).
 	mkShell := func(f *fakePeerAuth) {
 		f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"pig"})
-		f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "worker"}, []string{"bash"})
+		f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "worker"}, []string{"bash"})
 	}
 	cases := []struct {
 		name        string
@@ -712,13 +712,13 @@ func TestNoHC_PeerUnreadableArgvDenies(t *testing.T) {
 // ---------- S2: worker role cannot be self-declared by chain[0] ----------
 
 // TestHC_Chain0SelfDeclaredWorkerDenies (S2): a bare `hc run --bg` child
-// that exports CTXMODE_ROLE=worker itself — with no ancestor carrying the
+// that exports DISPATCH_ROLE=worker itself — with no ancestor carrying the
 // marker — must NOT self-elevate on a subagent terminal.
 func TestHC_Chain0SelfDeclaredWorkerDenies(t *testing.T) {
 	f := newFakePeerAuth()
 	f.statErr = nil
 	parent := "t9top"
-	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "worker"}, []string{"codegraph-go"})
+	f.add(1000, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "worker"}, []string{"codegraph-go"})
 	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(&parent)
@@ -728,14 +728,14 @@ func TestHC_Chain0SelfDeclaredWorkerDenies(t *testing.T) {
 	}
 }
 
-// TestHC_HostWorkerAllows (S2 positive): CTXMODE_ROLE=worker on chain[1]
+// TestHC_HostWorkerAllows (S2 positive): DISPATCH_ROLE=worker on chain[1]
 // (the dispatch-agent spawned host) under a subagent terminal allows.
 func TestHC_HostWorkerAllows(t *testing.T) {
 	f := newFakePeerAuth()
 	f.statErr = nil
 	parent := "t9top"
 	f.add(1000, 600, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"codegraph-go"})
-	f.add(600, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "CTXMODE_ROLE": "worker"}, []string{"pig"})
+	f.add(600, 500, map[string]string{"HC_TERMINAL_ID": "t2zx", "DISPATCH_ROLE": "worker"}, []string{"pig"})
 	f.add(500, 0, map[string]string{"HC_TERMINAL_ID": "t2zx"}, []string{"bash"})
 	f.hcOK = true
 	f.hcInfo = hcOKInfo(&parent)
@@ -746,11 +746,11 @@ func TestHC_HostWorkerAllows(t *testing.T) {
 }
 
 // TestNoHC_Chain0SelfDeclaredWorkerPI_SubagentDenies (S2 no-hc shape): a
-// lone PI_SUBAGENT=1 + CTXMODE_ROLE=worker process cannot self-elevate
+// lone PI_SUBAGENT=1 + DISPATCH_ROLE=worker process cannot self-elevate
 // without an ancestor worker marker.
 func TestNoHC_Chain0SelfDeclaredWorkerPI_SubagentDenies(t *testing.T) {
 	f := newFakePeerAuth()
-	f.chain(map[string]string{"PI_SUBAGENT": "1", "CTXMODE_ROLE": "worker"}, []string{"pig"})
+	f.chain(map[string]string{"PI_SUBAGENT": "1", "DISPATCH_ROLE": "worker"}, []string{"pig"})
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
 		t.Fatalf("self-declared worker under PI_SUBAGENT must deny, got %s", allowMsg(a))
@@ -821,7 +821,7 @@ func TestNoHC_VanishedAncestorDenies(t *testing.T) {
 }
 
 // TestNoHC_UnreadableUIDWithScoutEnvDenies: an ancestor whose environ
-// carries CTXMODE_ROLE=scout but whose /proc/<pid> uid cannot be read.
+// carries DISPATCH_ROLE=scout but whose /proc/<pid> uid cannot be read.
 // Previously the UID check ran before the boundary checks and quietly
 // treated the hop as a "safe stop" — letting the hidden scout marker
 // slip past the 2a scan. Now the unreadable uid itself is fatal.
@@ -831,7 +831,7 @@ func TestNoHC_UnreadableUIDWithScoutEnvDenies(t *testing.T) {
 	f.procs[1000] = withUID(f.procs[1000], 1000)
 	f.procs[600] = fakeProc{
 		ppid:  1,
-		env:   map[string]string{"CTXMODE_ROLE": "scout"},
+		env:   map[string]string{"DISPATCH_ROLE": "scout"},
 		argv:  []string{"bash"},
 		noUID: true, // uid probe fails — owner cannot be determined
 	}
@@ -846,7 +846,7 @@ func TestNoHC_UnreadableUIDWithScoutEnvDenies(t *testing.T) {
 
 // TestNoHC_PeerUnreadablePPIDDenies: the peer's own /proc/<pid>/stat
 // cannot be read (noStat), so collectChain cannot walk past hop 0 — the
-// REAL parent (600, carrying CTXMODE_ROLE=scout) is unreachable and can
+// REAL parent (600, carrying DISPATCH_ROLE=scout) is unreachable and can
 // never be proven absent. Previously the single-hop window passed 2a
 // cleanly and allowed; now an unreadable peer ppid fails closed.
 func TestNoHC_PeerUnreadablePPIDDenies(t *testing.T) {
@@ -860,7 +860,7 @@ func TestNoHC_PeerUnreadablePPIDDenies(t *testing.T) {
 		uid:    1000,
 		noStat: true,
 	}
-	f.add(600, 1, map[string]string{"CTXMODE_ROLE": "scout"}, []string{"bash"})
+	f.add(600, 1, map[string]string{"DISPATCH_ROLE": "scout"}, []string{"bash"})
 	f.procs[600] = withUID(f.procs[600], 1000)
 	a := verifyPeerWriteAuth(f.PeerAuth, f.peerPID, true, f.peerPID)
 	if a.Allowed {
