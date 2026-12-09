@@ -5,6 +5,12 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.9.18] - 2026-12-08
+
+### Changed
+- **守护进程与直连模式写鉴权角色环境变量切换至 `DISPATCH_ROLE` / `DISPATCH_READONLY`**：对齐上游 `dispatch-agent` 与 `agy` 现行角色协议，将 Linux 进程祖先链写鉴权（`internal/daemon/writeauth_linux.go`）与跨平台自身环境回退判定（`internal/daemon/writeauth_selfenv.go`）的角色及只读环境变量统一切换为 `DISPATCH_ROLE` 与 `DISPATCH_READONLY`，同步更新对应单测与 `.gitignore` 清理规则。
+- Display / daemon wire version **0.9.18**。
+
 ## [0.9.17] - 2026-12-08
 
 ### Changed
