@@ -26,11 +26,11 @@
 
 ## Features
 
-- **Fast structural navigation**: Jump to symbol definitions, list direct callers and callees, inspect multi-hop edit impact, or map changed files to affected symbols and tests.
+- **Fast structural navigation**: Jump to symbol definitions, list direct callers and callees, inspect multi-hop edit impact, or trace changed files to affected test files.
 - **24 languages and 19 web frameworks**: Combines Tree-sitter AST parsing with single-file component extractors and HTTP/UI route detection, linking route paths directly to handler functions.
-- **Shared workspace daemon**: Multiple agent sessions targeting the same directory automatically connect to one background daemon (up to 64 concurrent sessions), avoiding duplicate indexing and SQLite lock contention.
+- **Shared workspace daemon (Linux & macOS)**: Multiple agent sessions targeting the same directory automatically connect to one background Unix-socket daemon (up to 64 concurrent sessions), avoiding duplicate indexing and SQLite lock contention. Windows runs in single-process direct mode automatically.
 - **Live incremental updates**: Watches the workspace for file edits, skips unchanged files by content hash, and shuts down automatically after 5 minutes of idle time.
-- **Read-only subagent protection**: Every session can run all 11 read and graph-analysis actions, while read-only or non-`worker` subagent sessions are automatically blocked from writing notes via `store_fact`.
+- **Read-only subagent protection**: Every session can run all 11 read and graph-analysis actions. On Linux, cross-session peer-process inspection blocks `store_fact` writes whenever `DISPATCH_READONLY=1`, the role is explicitly set to a non-`worker` value, or a managed subagent terminal was not granted the `worker` role by its parent; macOS and Windows check only the server process's own environment variables.
 
 ## Installation
 
@@ -47,7 +47,7 @@ mkdir -p ~/.local/bin
 install -m 0755 codegraph-go-v0.9.18-linux-amd64 ~/.local/bin/codegraph-go
 ```
 
-Install [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) in `PATH` for fast text and regex searches (`action="search"` falls back to a built-in Go scanner when `rg` is absent).
+[`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) is a required runtime dependency for `search`, `files`, and text-based call-chain fallback queries, and must be available in `PATH`.
 
 ### Build from Source
 
@@ -86,14 +86,14 @@ Add `codegraph-go` as a stdio MCP server pointing to your repository or multi-re
 }
 ```
 
-For **PiG** and **Pi** agents, use the native Go extension (`go/codegraph-go`) from [`pi-extensions`](https://github.com/dorokuma/pi-extensions), or run [`integrations/pi/install.sh`](integrations/pi/install.sh) for TypeScript Pi setups.
+For **PiG** and **Pi** agents, use the native Go extension (`go/codegraph-go`) from [`pi-extensions`](https://github.com/dorokuma/pi-extensions), or run [`integrations/pi/install.sh`](integrations/pi/install.sh) for TypeScript Pi setups (set `PI_EXT_DEST` to customize the target extension file path).
 
 ### CLI Usage and Settings
 
 ```text
 codegraph-go init [root]                      Create <root>/.codegraph/codegraph.db and exit
-codegraph-go [-workdir <dir>] [-config <yml>] Start MCP stdio server (connects to shared daemon by default)
-             [-no-sync] [-warm-daemon]
+codegraph-go [-workdir <dir>] [-config <yml>] Start MCP stdio server (shared daemon on Linux/macOS; direct mode on Windows)
+             [-no-sync] [-warm-daemon]        (-warm-daemon pre-starts the background daemon on Linux/macOS and exits)
 ```
 
 Config lookup order: `-config <path>` > `$CODEGRAPH_CONFIG` > `./codegraph-config.yaml` > `~/.config/codegraph/config.yaml`.
@@ -109,33 +109,35 @@ index_workers: 4
 nice: 10
 ```
 
+`workdirs` in `config.yaml` also serves as the root directory allowlist for indexing. When no YAML config is present, only directories under `$HOME` are allowed by default; add paths outside `$HOME` to `workdirs` before indexing them.
+
 | Environment Variable | Default | Description |
 | --- | --- | --- |
 | `CODEGRAPH_CONFIG` | `(unset)` | Path to YAML config file when `-config` is not passed |
-| `CODEGRAPH_EXCLUDE_DIRS` | `(unset)` | Comma-separated directory names, globs, or relative paths to ignore |
-| `CODEGRAPH_NO_DAEMON` | `0` | Set `1` to run an isolated in-process server without the shared daemon |
+| `CODEGRAPH_EXCLUDE_DIRS` | `(unset)` | Comma-separated directory names, globs, or relative paths to ignore (appended to YAML `exclude_dirs`) |
+| `CODEGRAPH_NO_DAEMON` | `0` | Set `1` on Linux/macOS to run an isolated in-process server without the shared daemon (Windows always runs in direct mode) |
 | `CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS` | `300000` | Idle timeout in milliseconds before the background daemon exits (`0` disables) |
 | `CODEGRAPH_INDEX_WORKERS` | `min(8, NumCPU-1)` | Parallel worker count for file indexing |
 | `CODEGRAPH_MCP_TOKEN` | `(unset)` | Optional shared token required between local proxy and daemon |
 | `CODEGRAPH_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
-| `DISPATCH_ROLE` / `DISPATCH_READONLY` | `(unset)` / `0` | Blocks `store_fact` writes when `DISPATCH_READONLY=1` or role is not `worker` |
+| `DISPATCH_ROLE` / `DISPATCH_READONLY` | `(unset)` / `0` | Blocks `store_fact` writes when `DISPATCH_READONLY=1`, role is explicitly non-`worker`, or a managed subagent terminal lacks a parent-granted `worker` role (peer process chain checked on Linux; own process env only on macOS/Windows) |
 
 ## Query Actions
 
-Call the `codegraph` MCP tool with `action` plus action-specific parameters (`projectPath` selects a repository by absolute path; `path` narrows results to a subdirectory):
+Call the `codegraph` MCP tool with `action` plus action-specific parameters (`projectPath` selects a repository by absolute path; `path` narrows directory-scoped queries to a subdirectory):
 
 | Action | Key Parameters | Purpose |
 | --- | --- | --- |
 | `explore` | `query`, `path`, `max`, `skipCode` | Summarize project architecture (empty `query`) or trace symbols matching a query |
 | `search` | `pattern` (req), `regex`, `ignore_case`, `glob`, `path` | Exact text search by default, or regular expression search when `regex=true` |
-| `files` | `pattern` / `glob`, `path`, `max` | List indexed files matching glob filters and active ignore rules |
+| `files` | `pattern` / `glob`, `path`, `max` | List workspace files matching glob filters (lists indexed source files only in broad directory mode) |
 | `node` | `name`, `file`, `line`, `includeCode`, `offset`, `limit` | Inspect a symbol definition and its callers/callees, or read a line range from a file |
 | `callers` | `name` (req), `file`, `path`, `glob`, `max` | Find functions and methods that directly call `name` |
 | `callees` | `name` (req), `file`, `path`, `glob`, `max` | Find functions and methods directly called by `name` |
 | `impact` | `name` (req), `file`, `depth` (max `5`), `path` | Trace upstream callers layer by layer to see what a change to `name` can break |
-| `affected` | `files` (req), `depth`, `filter` | Map edited files to affected symbols and related test files |
-| `communities` | `max`, `minSize`, `path` | Group closely connected symbols to highlight module boundaries |
-| `status` | `path`, `projectPath` | Check indexed file/symbol counts, pending references, and file freshness |
+| `affected` | `files` (req), `depth` (default `5`, max `10`), `filter` | Trace modified files back to affected related test files |
+| `communities` | `max`, `minSize`, `projectPath` | Group closely connected symbols across the full project graph to highlight module boundaries |
+| `status` | `path`, `projectPath` | View indexed file/symbol/call-edge counts, background reindex queue status, or check whether a path is indexed |
 | `store_fact` | `targetFile` (req), `content` (req), `targetSymbol`, `supersedes` | Save project notes attached to a file or symbol across sessions (write-protected) |
 | `search_facts` | `query`, `targetFile`, `targetSymbol`, `status` | Search saved project notes by keyword, file, or symbol |
 
@@ -155,7 +157,7 @@ Call the `codegraph` MCP tool with `action` plus action-specific parameters (`pr
   - **Python**: Flask, FastAPI, Django
   - **Rust**: Axum, Actix Web, Rocket
   - **Other**: Laravel (PHP), Ruby on Rails (Ruby), Spring (Java), ASP.NET (C#), Vapor (Swift), Play Framework (Scala)
-- **Cross-Language & Workspace Imports**: Resolves Go modules (`go.mod`), Cargo workspaces, TypeScript `tsconfig.json` path aliases, Go CGO bridges, Python C extensions, Node native addons, and Swift / Objective-C bridging headers.
+- **Cross-Language & Workspace Imports**: Resolves Go modules (`go.mod`), Cargo workspaces, TypeScript `tsconfig.json` path aliases, Go CGO bridges, Python C extensions, React Native / Expo native modules, and Swift / Objective-C `@objc` bridges.
 
 ## Development
 
