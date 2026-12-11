@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -207,13 +208,55 @@ func TestDaemonAliveAtRejectsReusedPID(t *testing.T) {
 	}
 }
 
-// TestSystemdRunArgsGate: the quota scope wrapper only kicks in when
-// CPUQuotaPercent > 0 AND the process is root AND systemd-run is usable on
-// a systemd host; every other combination must return nil so the plain
-// spawn path runs.
+// setupFakeUserSystemd builds a mode-0700 runtime dir with a real AF_UNIX
+// systemd/private socket plus synthetic /proc/self/cgroup and cgroup v2
+// controllers files for euid, returning (runtimeDir, cgroupFile, ctrlFile).
+func setupFakeUserSystemd(t *testing.T, parentDir string, euid int, controllers string) (string, string, string) {
+	t.Helper()
+	uidStr := strconv.Itoa(euid)
+	rtDir := filepath.Join(parentDir, uidStr)
+	sockDir := filepath.Join(rtDir, "systemd")
+	if err := os.MkdirAll(sockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(rtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 && euid != 0 {
+		if err := os.Chown(rtDir, euid, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ln, err := net.Listen("unix", filepath.Join(sockDir, "private"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	cgFile := filepath.Join(parentDir, "proc-cgroup-"+uidStr)
+	cgBody := "0::/user.slice/user-" + uidStr + ".slice/session-1.scope\n"
+	if err := os.WriteFile(cgFile, []byte(cgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svcDir := filepath.Join(parentDir, "sysfs", "user.slice", "user-"+uidStr+".slice", "user@"+uidStr+".service")
+	if err := os.MkdirAll(svcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctrlFile := filepath.Join(svcDir, "cgroup.controllers")
+	if err := os.WriteFile(ctrlFile, []byte(controllers+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return rtDir, cgFile, ctrlFile
+}
+
+// TestSystemdRunArgsGate: the quota scope wrapper kicks in when
+// CPUQuotaPercent > 0 AND systemd-run is usable on Linux for either euid 0
+// (/run/systemd/system) or euid > 0 (validated mode-0700 runtime dir owned by
+// euid, real AF_UNIX systemd/private socket, and delegated cpu controller).
 func TestSystemdRunArgsGate(t *testing.T) {
 	self := "/root/.local/bin/codegraph-go"
 	args := []string{"-workdir", "/root/workspace"}
+	opts := &SpawnOpts{CPUQuotaPercent: 150}
 
 	if got := systemdRunArgs(self, args, nil); got != nil {
 		t.Fatalf("nil opts must not wrap: %v", got)
@@ -221,56 +264,234 @@ func TestSystemdRunArgsGate(t *testing.T) {
 	if got := systemdRunArgs(self, args, &SpawnOpts{}); got != nil {
 		t.Fatalf("zero quota must not wrap: %v", got)
 	}
-
-	// Non-root must never wrap regardless of host capabilities: creating a
-	// transient scope on the system manager requires euid 0.
-	if got := systemdRunArgsFor(1000, self, args, &SpawnOpts{CPUQuotaPercent: 150}); got != nil {
-		t.Fatalf("non-root euid must not wrap: %v", got)
+	if got := systemdRunArgsFor(-1, self, args, opts); got != nil {
+		t.Fatalf("negative euid must not wrap: %v", got)
 	}
 
-	got := systemdRunArgsFor(0, self, args, &SpawnOpts{CPUQuotaPercent: 150})
+	shortBase, err := os.MkdirTemp("", "cg-sd-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortBase) })
+
+	testEUID := os.Geteuid()
+	if testEUID == 0 {
+		testEUID = 1000
+	}
+	rtDir, cgFile, ctrlFile := setupFakeUserSystemd(t, shortBase, testEUID, "memory cpu pids")
+
+	oldRunUser, oldProcCG, oldSysCG := runUserDir, procSelfCgroup, sysFsCgroupRoot
+	runUserDir = shortBase
+	procSelfCgroup = cgFile
+	sysFsCgroupRoot = filepath.Join(shortBase, "sysfs")
+	defer func() {
+		runUserDir, procSelfCgroup, sysFsCgroupRoot = oldRunUser, oldProcCG, oldSysCG
+	}()
+
+	// Ensure systemd-run exists on PATH (inject a stub only if absent).
+	if _, lookErr := exec.LookPath("systemd-run"); lookErr != nil {
+		binDir := filepath.Join(shortBase, "bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "systemd-run"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
+	checkArgv := func(got []string, wantUser bool) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("expected systemd-run argv (wantUser=%v), got nil", wantUser)
+		}
+		joined := strings.Join(got, " ")
+		if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "--quiet") ||
+			!strings.Contains(joined, "--no-ask-password") || !strings.Contains(joined, "--scope") ||
+			!strings.Contains(joined, "CPUQuota=150%") {
+			t.Fatalf("unexpected systemd-run argv: %v", got)
+		}
+		hasUser := len(got) > 1 && got[1] == "--user"
+		if hasUser != wantUser {
+			t.Fatalf("argv --user=%v, want %v: %v", hasUser, wantUser, got)
+		}
+		sep := -1
+		for i, a := range got {
+			if a == "--" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+1 >= len(got) || got[sep+1] != self {
+			t.Fatalf("daemon binary must follow '--': %v", got)
+		}
+	}
+
+	// 1. Positive: explicit absolute XDG_RUNTIME_DIR + AF_UNIX socket + cpu controller.
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	checkArgv(systemdRunArgsFor(testEUID, self, args, opts), true)
+
+	// 2. Positive: XDG_RUNTIME_DIR unset -> /run/user/<euid> fallback.
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	checkArgv(systemdRunArgsFor(testEUID, self, args, opts), true)
+
+	// 3. Reject relative XDG_RUNTIME_DIR (never stat relative paths).
+	t.Setenv("XDG_RUNTIME_DIR", "relative/runtime")
+	if got := systemdRunArgsFor(testEUID, self, args, opts); got != nil {
+		t.Fatalf("relative XDG_RUNTIME_DIR must be rejected: %v", got)
+	}
+
+	// 4. Reject overly permissive runtimeDir mode (0755).
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	if err := os.Chmod(rtDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := systemdRunArgsFor(testEUID, self, args, opts); got != nil {
+		t.Fatalf("mode 0755 runtimeDir must be rejected: %v", got)
+	}
+	if err := os.Chmod(rtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 5. Reject mismatched runtimeDir owner uid.
+	if got := systemdRunArgsFor(testEUID+1, self, args, opts); got != nil {
+		t.Fatalf("foreign-owned XDG_RUNTIME_DIR must be rejected: %v", got)
+	}
+
+	// 6. Reject non-socket regular file at systemd/private.
+	regDir := filepath.Join(shortBase, "reg")
+	if err := os.MkdirAll(filepath.Join(regDir, "systemd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(regDir, testEUID, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(regDir, "systemd", "private"), []byte("not-a-socket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", regDir)
+	if got := systemdRunArgsFor(testEUID, self, args, opts); got != nil {
+		t.Fatalf("regular file at systemd/private must be rejected: %v", got)
+	}
+
+	// 7. Reject missing "cpu" word in cgroup.controllers ("cpuset" must not match) or cross-slice cgroup.
+	t.Setenv("XDG_RUNTIME_DIR", rtDir)
+	if err := os.WriteFile(ctrlFile, []byte("cpuset memory pids\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := systemdRunArgsFor(testEUID, self, args, opts); got != nil {
+		t.Fatalf("missing cpu controller delegation must be rejected: %v", got)
+	}
+	if err := os.WriteFile(ctrlFile, []byte("cpu memory pids\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cgFile, []byte("0::/system.slice/some.service\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := systemdRunArgsFor(testEUID, self, args, opts); got != nil {
+		t.Fatalf("caller outside user-<euid>.slice must be rejected: %v", got)
+	}
+
+	// 8. Root (euid 0) -> system scope without --user when /run/systemd/system exists.
+	gotRoot := systemdRunArgsFor(0, self, args, opts)
 	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
-		if got != nil {
-			t.Fatalf("non-systemd host must not wrap: %v", got)
+		if gotRoot != nil {
+			t.Fatalf("non-systemd host must not wrap root: %v", gotRoot)
 		}
-		t.Skip("no systemd on this host; argv shape covered on systemd hosts")
+		return
 	}
-	if _, err := exec.LookPath("systemd-run"); err != nil {
-		if got != nil {
-			t.Fatalf("systemd-run absent must not wrap: %v", got)
-		}
-		t.Skip("systemd-run not on PATH in this environment")
+	checkArgv(gotRoot, false)
+}
+
+// TestSpawnDetachedInjectsUserXDGRuntimeDir verifies that when XDG_RUNTIME_DIR
+// is unset/empty and euid > 0 resolves /run/user/<euid>, SpawnDetached injects
+// XDG_RUNTIME_DIR=<resolved> into the systemd-run --user child Env while
+// leaving non-quota direct spawns untouched.
+func TestSpawnDetachedInjectsUserXDGRuntimeDir(t *testing.T) {
+	shortBase, err := os.MkdirTemp("", "cg-env-*")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got == nil {
-		t.Fatal("systemd host + systemd-run + quota + root must produce argv")
+	t.Cleanup(func() { _ = os.RemoveAll(shortBase) })
+
+	testEUID := os.Geteuid()
+	if testEUID == 0 {
+		testEUID = 1000
 	}
-	joined := strings.Join(got, " ")
-	if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "--quiet") ||
-		!strings.Contains(joined, "--scope") || !strings.Contains(joined, "CPUQuota=150%") {
-		t.Fatalf("unexpected systemd-run argv: %v", got)
+	rtDir, cgFile, _ := setupFakeUserSystemd(t, shortBase, testEUID, "cpu memory")
+
+	oldRunUser, oldProcCG, oldSysCG, oldGetEuid := runUserDir, procSelfCgroup, sysFsCgroupRoot, getEuidFn
+	runUserDir = shortBase
+	procSelfCgroup = cgFile
+	sysFsCgroupRoot = filepath.Join(shortBase, "sysfs")
+	getEuidFn = func() int { return testEUID }
+	defer func() {
+		runUserDir, procSelfCgroup, sysFsCgroupRoot, getEuidFn = oldRunUser, oldProcCG, oldSysCG, oldGetEuid
+	}()
+
+	binDir := filepath.Join(shortBase, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	// --no-ask-password keeps the wrapper non-interactive: a detached spawn
-	// path must never block on an authorization prompt.
-	hasNoAsk := false
-	for _, a := range got {
-		if a == "--no-ask-password" {
-			hasNoAsk = true
+	scopedMarker := filepath.Join(shortBase, "scoped-xdg.txt")
+	fakeSystemdRun := filepath.Join(binDir, "systemd-run")
+	srBody := "#!/bin/sh\nprintf '%s\\n%s\\n' \"${XDG_RUNTIME_DIR:-}\" \"$*\" > '" + scopedMarker + ".tmp' && mv '" + scopedMarker + ".tmp' '" + scopedMarker + "'\n"
+	if err := os.WriteFile(fakeSystemdRun, []byte(srBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	directMarker := filepath.Join(shortBase, "direct-xdg.txt")
+	fakeSelf := filepath.Join(shortBase, "fake-daemon.sh")
+	selfBody := "#!/bin/sh\nprintf '%s' \"${XDG_RUNTIME_DIR:-}\" > '" + directMarker + ".tmp' && mv '" + directMarker + ".tmp' '" + directMarker + "'\n"
+	if err := os.WriteFile(fakeSelf, []byte(selfBody), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldResolve := resolveDaemonBinaryFn
+	resolveDaemonBinaryFn = func() (string, error) { return fakeSelf, nil }
+	defer func() { resolveDaemonBinaryFn = oldResolve }()
+
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("XDG_RUNTIME_DIR", "")
+
+	rootScoped := t.TempDir()
+	if err := SpawnDetached(rootScoped, &SpawnOpts{CPUQuotaPercent: 150}); err != nil {
+		t.Fatalf("scoped SpawnDetached failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if raw, rerr := os.ReadFile(scopedMarker); rerr == nil && len(raw) > 0 {
+			lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+			if lines[0] != rtDir {
+				t.Fatalf("systemd-run child XDG_RUNTIME_DIR = %q, want %q", lines[0], rtDir)
+			}
+			if len(lines) < 2 || !strings.HasPrefix(lines[1], "--user ") {
+				t.Fatalf("systemd-run args missing leading --user: %q", string(raw))
+			}
 			break
 		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for fake systemd-run marker")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	if !hasNoAsk {
-		t.Fatalf("systemd-run argv must carry --no-ask-password: %v", got)
+
+	rootDirect := t.TempDir()
+	if err := SpawnDetached(rootDirect, &SpawnOpts{CPUQuotaPercent: 0}); err != nil {
+		t.Fatalf("direct SpawnDetached failed: %v", err)
 	}
-	// The daemon binary must follow the "--" separator verbatim.
-	sep := -1
-	for i, a := range got {
-		if a == "--" {
-			sep = i
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if raw, rerr := os.ReadFile(directMarker); rerr == nil {
+			if string(raw) != "" {
+				t.Fatalf("direct non-quota spawn must not inject XDG_RUNTIME_DIR, got %q", string(raw))
+			}
 			break
 		}
-	}
-	if sep < 0 || sep+1 >= len(got) || got[sep+1] != self {
-		t.Fatalf("daemon binary must follow '--': %v", got)
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for direct fake-daemon marker")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

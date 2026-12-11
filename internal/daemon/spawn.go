@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -192,8 +193,13 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 	}
 	cmd := daemonCmd(self, args...)
 	quotaArgs := systemdRunArgsFn(self, args, opts)
-	if quotaArgs != nil {
+	if len(quotaArgs) > 0 {
 		cmd = daemonCmd(quotaArgs[0], quotaArgs[1:]...)
+		if euid := getEuidFn(); euid > 0 {
+			if userRuntimeDir, ok := resolveUserSystemdRuntimeDir(euid); ok {
+				cmd.Env = withEnvVar(filtered, "XDG_RUNTIME_DIR", userRuntimeDir)
+			}
+		}
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -489,34 +495,121 @@ func daemonAliveAt(root string) bool {
 	return true
 }
 
+// Indirections for deterministic non-root systemd --user tests without
+// mutating host /run/user, /proc, or /sys/fs/cgroup.
+var (
+	runUserDir      = "/run/user"
+	procSelfCgroup  = "/proc/self/cgroup"
+	sysFsCgroupRoot = "/sys/fs/cgroup"
+	getEuidFn       = os.Geteuid
+)
+
+// withEnvVar returns a copy of base with any existing key=* entries removed
+// and key=val appended, leaving base untouched for direct non-quota spawns.
+func withEnvVar(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, e := range base {
+		if strings.HasPrefix(e, prefix) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return append(out, prefix+val)
+}
+
+// resolveUserSystemdRuntimeDir validates that euid > 0 owns a mode-0700
+// runtime directory with an AF_UNIX socket at systemd/private, runs inside
+// 0::/user.slice/user-<euid>.slice/, and has the cgroup v2 "cpu" controller
+// delegated to user@<euid>.service.
+func resolveUserSystemdRuntimeDir(euid int) (string, bool) {
+	if euid <= 0 {
+		return "", false
+	}
+	uidStr := strconv.Itoa(euid)
+	runtimeDir := filepath.Join(runUserDir, uidStr)
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return "", false
+		}
+		runtimeDir = filepath.Clean(xdg)
+	}
+	fi, err := os.Lstat(runtimeDir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
+		return "", false
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uint32(euid) {
+		return "", false
+	}
+	if dfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd")); err != nil || !dfi.IsDir() {
+		return "", false
+	}
+	sfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd", "private"))
+	if err != nil || sfi.Mode()&os.ModeSocket == 0 {
+		return "", false
+	}
+	if !userSliceDelegatedCPU(uidStr) {
+		return "", false
+	}
+	return runtimeDir, true
+}
+
+// userSliceDelegatedCPU checks that /proc/self/cgroup places the caller under
+// 0::/user.slice/user-<uid>.slice/ and that user@<uid>.service exposes "cpu"
+// in cgroup.controllers so systemd-run --user --scope can enforce CPUQuota.
+func userSliceDelegatedCPU(uidStr string) bool {
+	cgRaw, err := os.ReadFile(procSelfCgroup)
+	if err != nil {
+		return false
+	}
+	wantPrefix := "0::/user.slice/user-" + uidStr + ".slice/"
+	inUserSlice := false
+	for _, line := range strings.Split(string(cgRaw), "\n") {
+		if strings.HasPrefix(line, wantPrefix) {
+			inUserSlice = true
+			break
+		}
+	}
+	if !inUserSlice {
+		return false
+	}
+	ctrlPath := filepath.Join(sysFsCgroupRoot, "user.slice", "user-"+uidStr+".slice", "user@"+uidStr+".service", "cgroup.controllers")
+	ctrlRaw, err := os.ReadFile(ctrlPath)
+	if err != nil {
+		return false
+	}
+	for _, c := range strings.Fields(string(ctrlRaw)) {
+		if c == "cpu" {
+			return true
+		}
+	}
+	return false
+}
+
 // systemdRunArgs returns the argv for launching the daemon through a
 // systemd-run transient CPU quota scope, or nil when the quota feature is
 // off or unavailable on this host. Split out so tests can exercise the
 // availability gate and argv construction without spawning anything.
 //
 // Availability gate (all must hold): opts.CPUQuotaPercent > 0, Linux
-// (runtime.GOOS), root (euid 0 — a non-root user cannot create transient
-// scopes on the system manager and user managers are not assumed), a
-// systemd system manager (/run/systemd/system exists) and systemd-run on
-// PATH. Falling back to a plain spawn keeps every container / non-systemd
-// host working unchanged.
+// (runtime.GOOS), systemd-run on PATH, and either euid 0 with a running
+// system manager (/run/systemd/system) or euid > 0 with a validated user
+// manager socket and delegated cgroup v2 cpu controller.
 func systemdRunArgs(self string, args []string, opts *SpawnOpts) []string {
-	return systemdRunArgsFor(os.Geteuid(), self, args, opts)
+	return systemdRunArgsFor(getEuidFn(), self, args, opts)
 }
 
 // systemdRunArgsFor is the euid-parameterized core of systemdRunArgs so
 // tests can drive both the root and non-root branches deterministically.
 func systemdRunArgsFor(euid int, self string, args []string, opts *SpawnOpts) []string {
-	if opts == nil || opts.CPUQuotaPercent <= 0 {
+	if opts == nil || opts.CPUQuotaPercent <= 0 || runtime.GOOS != "linux" || euid < 0 {
 		return nil
 	}
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	if euid != 0 {
-		return nil
-	}
-	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+	if euid == 0 {
+		if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+			return nil
+		}
+	} else if _, ok := resolveUserSystemdRuntimeDir(euid); !ok {
 		return nil
 	}
 	systemdRun, err := exec.LookPath("systemd-run")
@@ -527,6 +620,11 @@ func systemdRunArgsFor(euid int, self string, args []string, opts *SpawnOpts) []
 	// --no-ask-password: never let the wrapper block on an interactive
 	// authorization prompt — the daemon spawn path must stay fully
 	// non-interactive.
-	argv := []string{systemdRun, "--quiet", "--no-ask-password", "--scope", "-p", quota, "--", self}
+	argv := make([]string, 0, 9+len(args))
+	argv = append(argv, systemdRun)
+	if euid > 0 {
+		argv = append(argv, "--user")
+	}
+	argv = append(argv, "--quiet", "--no-ask-password", "--scope", "-p", quota, "--", self)
 	return append(argv, args...)
 }

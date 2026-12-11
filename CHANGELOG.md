@@ -5,6 +5,12 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.9.19] - 2026-12-10
+
+### Changed
+- **非 root 用户安全启用 `systemd-run --user --scope` 硬 CPU 配额（`internal/daemon/spawn.go`）**：解除 `systemdRunArgsFor` 仅限 `euid == 0` 的限制；当 `euid > 0` 时，由 `resolveUserSystemdRuntimeDir` 严格校验候选运行时目录（优先要求绝对路径 `$XDG_RUNTIME_DIR`，为空时回退 `/run/user/<euid>`）为归属当前 `euid` 且权限无组/其他位（`mode & 0077 == 0`）的真实目录、`systemd/private` 为真实 `AF_UNIX` 套接字（`os.ModeSocket`）、当前进程处于 `0::/user.slice/user-<euid>.slice/` 且 `user@<euid>.service/cgroup.controllers` 已获委派 `cpu` 控制器后，自动通过 `systemd-run --user --quiet --no-ask-password --scope -p CPUQuota=<N>%` 拉起守护进程，并向该 `systemd-run --user` 子进程显式注入已校验的 `XDG_RUNTIME_DIR`（普通非配额直连分支不改写环境变量）；任一前置条件不满足或瞬态 scope 启动失败时零开销直接拉起守护进程。
+- Display / daemon wire version **0.9.19**（同步更新双语 `README` 发布版本引用）。
+
 ## [0.9.18] - 2026-12-08
 
 ### Changed
