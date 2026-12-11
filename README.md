@@ -10,7 +10,7 @@
 
 **Local syntax and call-graph MCP server that helps AI coding tools find definitions, trace call chains, and check edit impact across 24 languages.**
 
-[![Release v0.9.18](https://img.shields.io/badge/Release-v0.9.18-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.18)
+[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
 [![24 Languages](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
 [![19 Frameworks](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
@@ -39,12 +39,12 @@
 Download the binary for your platform from [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) and verify its checksum:
 
 ```bash
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.18/codegraph-go-v0.9.18-linux-amd64
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.18/codegraph-go-v0.9.18-linux-amd64.sha256
-sha256sum -c codegraph-go-v0.9.18-linux-amd64.sha256
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
 
 mkdir -p ~/.local/bin
-install -m 0755 codegraph-go-v0.9.18-linux-amd64 ~/.local/bin/codegraph-go
+install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
 ```
 
 [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) is a required runtime dependency for `search`, `files`, and text-based call-chain fallback queries, and must be available in `PATH`.

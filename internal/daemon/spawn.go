@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -192,8 +193,13 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 	}
 	cmd := daemonCmd(self, args...)
 	quotaArgs := systemdRunArgsFn(self, args, opts)
-	if quotaArgs != nil {
+	if len(quotaArgs) > 0 {
 		cmd = daemonCmd(quotaArgs[0], quotaArgs[1:]...)
+		if euid := getEuidFn(); euid > 0 {
+			if userRuntimeDir, ok := resolveUserSystemdRuntimeDir(euid); ok {
+				cmd.Env = withEnvVar(filtered, "XDG_RUNTIME_DIR", userRuntimeDir)
+			}
+		}
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -489,21 +495,95 @@ func daemonAliveAt(root string) bool {
 	return true
 }
 
-// runUserDir is the base directory for per-UID runtime directories when
-// XDG_RUNTIME_DIR is unset. Package variable so tests can exercise the
-// /run/user/<euid>/systemd/private fallback without touching /run/user.
-var runUserDir = "/run/user"
+// Indirections for deterministic non-root systemd --user tests without
+// mutating host /run/user, /proc, or /sys/fs/cgroup.
+var (
+	runUserDir      = "/run/user"
+	procSelfCgroup  = "/proc/self/cgroup"
+	sysFsCgroupRoot = "/sys/fs/cgroup"
+	getEuidFn       = os.Geteuid
+)
 
-// userSystemdReady reports whether the systemd --user manager socket exists
-// for euid ($XDG_RUNTIME_DIR/systemd/private when XDG_RUNTIME_DIR is non-empty,
-// otherwise /run/user/<euid>/systemd/private).
-func userSystemdReady(euid int) bool {
-	sock := filepath.Join(runUserDir, fmt.Sprintf("%d", euid), "systemd", "private")
-	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
-		sock = filepath.Join(xdg, "systemd", "private")
+// withEnvVar returns a copy of base with any existing key=* entries removed
+// and key=val appended, leaving base untouched for direct non-quota spawns.
+func withEnvVar(base []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(base)+1)
+	for _, e := range base {
+		if strings.HasPrefix(e, prefix) {
+			continue
+		}
+		out = append(out, e)
 	}
-	_, err := os.Stat(sock)
-	return err == nil
+	return append(out, prefix+val)
+}
+
+// resolveUserSystemdRuntimeDir validates that euid > 0 owns a mode-0700
+// runtime directory with an AF_UNIX socket at systemd/private, runs inside
+// 0::/user.slice/user-<euid>.slice/, and has the cgroup v2 "cpu" controller
+// delegated to user@<euid>.service.
+func resolveUserSystemdRuntimeDir(euid int) (string, bool) {
+	if euid <= 0 {
+		return "", false
+	}
+	uidStr := strconv.Itoa(euid)
+	runtimeDir := filepath.Join(runUserDir, uidStr)
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		if !filepath.IsAbs(xdg) {
+			return "", false
+		}
+		runtimeDir = filepath.Clean(xdg)
+	}
+	fi, err := os.Lstat(runtimeDir)
+	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
+		return "", false
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uint32(euid) {
+		return "", false
+	}
+	if dfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd")); err != nil || !dfi.IsDir() {
+		return "", false
+	}
+	sfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd", "private"))
+	if err != nil || sfi.Mode()&os.ModeSocket == 0 {
+		return "", false
+	}
+	if !userSliceDelegatedCPU(uidStr) {
+		return "", false
+	}
+	return runtimeDir, true
+}
+
+// userSliceDelegatedCPU checks that /proc/self/cgroup places the caller under
+// 0::/user.slice/user-<uid>.slice/ and that user@<uid>.service exposes "cpu"
+// in cgroup.controllers so systemd-run --user --scope can enforce CPUQuota.
+func userSliceDelegatedCPU(uidStr string) bool {
+	cgRaw, err := os.ReadFile(procSelfCgroup)
+	if err != nil {
+		return false
+	}
+	wantPrefix := "0::/user.slice/user-" + uidStr + ".slice/"
+	inUserSlice := false
+	for _, line := range strings.Split(string(cgRaw), "\n") {
+		if strings.HasPrefix(line, wantPrefix) {
+			inUserSlice = true
+			break
+		}
+	}
+	if !inUserSlice {
+		return false
+	}
+	ctrlPath := filepath.Join(sysFsCgroupRoot, "user.slice", "user-"+uidStr+".slice", "user@"+uidStr+".service", "cgroup.controllers")
+	ctrlRaw, err := os.ReadFile(ctrlPath)
+	if err != nil {
+		return false
+	}
+	for _, c := range strings.Fields(string(ctrlRaw)) {
+		if c == "cpu" {
+			return true
+		}
+	}
+	return false
 }
 
 // systemdRunArgs returns the argv for launching the daemon through a
@@ -513,12 +593,10 @@ func userSystemdReady(euid int) bool {
 //
 // Availability gate (all must hold): opts.CPUQuotaPercent > 0, Linux
 // (runtime.GOOS), systemd-run on PATH, and either euid 0 with a running
-// system manager (/run/systemd/system) or euid > 0 with a running user
-// manager ($XDG_RUNTIME_DIR/systemd/private or /run/user/<euid>/systemd/private).
-// Falling back to a plain spawn keeps every container / non-systemd /
-// non-delegated host working unchanged.
+// system manager (/run/systemd/system) or euid > 0 with a validated user
+// manager socket and delegated cgroup v2 cpu controller.
 func systemdRunArgs(self string, args []string, opts *SpawnOpts) []string {
-	return systemdRunArgsFor(os.Geteuid(), self, args, opts)
+	return systemdRunArgsFor(getEuidFn(), self, args, opts)
 }
 
 // systemdRunArgsFor is the euid-parameterized core of systemdRunArgs so
@@ -531,7 +609,7 @@ func systemdRunArgsFor(euid int, self string, args []string, opts *SpawnOpts) []
 		if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
 			return nil
 		}
-	} else if !userSystemdReady(euid) {
+	} else if _, ok := resolveUserSystemdRuntimeDir(euid); !ok {
 		return nil
 	}
 	systemdRun, err := exec.LookPath("systemd-run")

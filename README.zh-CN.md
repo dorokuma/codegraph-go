@@ -10,7 +10,7 @@
 
 **本地代码语法与调用关系 MCP 服务，支持 24 种语言与 19 个 Web 框架，帮助 AI 编程工具快速查定义、追调用链与评估修改影响面。**
 
-[![Release v0.9.18](https://img.shields.io/badge/Release-v0.9.18-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.18)
+[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
 [![24 种语言](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#支持的语言与框架)
 [![19 个框架](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#支持的语言与框架)
@@ -39,12 +39,12 @@
 从 [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) 下载对应平台的二进制文件并校验 SHA-256 摘要：
 
 ```bash
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.18/codegraph-go-v0.9.18-linux-amd64
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.18/codegraph-go-v0.9.18-linux-amd64.sha256
-sha256sum -c codegraph-go-v0.9.18-linux-amd64.sha256
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
 
 mkdir -p ~/.local/bin
-install -m 0755 codegraph-go-v0.9.18-linux-amd64 ~/.local/bin/codegraph-go
+install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
 ```
 
 [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`）是 `search`、`files` 及文本调用链回退的必需运行时依赖，使用前需安装并确保 `rg` 在 `PATH` 中。
