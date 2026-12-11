@@ -489,17 +489,34 @@ func daemonAliveAt(root string) bool {
 	return true
 }
 
+// runUserDir is the base directory for per-UID runtime directories when
+// XDG_RUNTIME_DIR is unset. Package variable so tests can exercise the
+// /run/user/<euid>/systemd/private fallback without touching /run/user.
+var runUserDir = "/run/user"
+
+// userSystemdReady reports whether the systemd --user manager socket exists
+// for euid ($XDG_RUNTIME_DIR/systemd/private when XDG_RUNTIME_DIR is non-empty,
+// otherwise /run/user/<euid>/systemd/private).
+func userSystemdReady(euid int) bool {
+	sock := filepath.Join(runUserDir, fmt.Sprintf("%d", euid), "systemd", "private")
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		sock = filepath.Join(xdg, "systemd", "private")
+	}
+	_, err := os.Stat(sock)
+	return err == nil
+}
+
 // systemdRunArgs returns the argv for launching the daemon through a
 // systemd-run transient CPU quota scope, or nil when the quota feature is
 // off or unavailable on this host. Split out so tests can exercise the
 // availability gate and argv construction without spawning anything.
 //
 // Availability gate (all must hold): opts.CPUQuotaPercent > 0, Linux
-// (runtime.GOOS), root (euid 0 — a non-root user cannot create transient
-// scopes on the system manager and user managers are not assumed), a
-// systemd system manager (/run/systemd/system exists) and systemd-run on
-// PATH. Falling back to a plain spawn keeps every container / non-systemd
-// host working unchanged.
+// (runtime.GOOS), systemd-run on PATH, and either euid 0 with a running
+// system manager (/run/systemd/system) or euid > 0 with a running user
+// manager ($XDG_RUNTIME_DIR/systemd/private or /run/user/<euid>/systemd/private).
+// Falling back to a plain spawn keeps every container / non-systemd /
+// non-delegated host working unchanged.
 func systemdRunArgs(self string, args []string, opts *SpawnOpts) []string {
 	return systemdRunArgsFor(os.Geteuid(), self, args, opts)
 }
@@ -507,16 +524,14 @@ func systemdRunArgs(self string, args []string, opts *SpawnOpts) []string {
 // systemdRunArgsFor is the euid-parameterized core of systemdRunArgs so
 // tests can drive both the root and non-root branches deterministically.
 func systemdRunArgsFor(euid int, self string, args []string, opts *SpawnOpts) []string {
-	if opts == nil || opts.CPUQuotaPercent <= 0 {
+	if opts == nil || opts.CPUQuotaPercent <= 0 || runtime.GOOS != "linux" || euid < 0 {
 		return nil
 	}
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	if euid != 0 {
-		return nil
-	}
-	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+	if euid == 0 {
+		if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+			return nil
+		}
+	} else if !userSystemdReady(euid) {
 		return nil
 	}
 	systemdRun, err := exec.LookPath("systemd-run")
@@ -527,6 +542,11 @@ func systemdRunArgsFor(euid int, self string, args []string, opts *SpawnOpts) []
 	// --no-ask-password: never let the wrapper block on an interactive
 	// authorization prompt — the daemon spawn path must stay fully
 	// non-interactive.
-	argv := []string{systemdRun, "--quiet", "--no-ask-password", "--scope", "-p", quota, "--", self}
+	argv := make([]string, 0, 9+len(args))
+	argv = append(argv, systemdRun)
+	if euid > 0 {
+		argv = append(argv, "--user")
+	}
+	argv = append(argv, "--quiet", "--no-ask-password", "--scope", "-p", quota, "--", self)
 	return append(argv, args...)
 }

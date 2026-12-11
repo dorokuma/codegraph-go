@@ -5,6 +5,12 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.9.19] - 2026-12-10
+
+### Changed
+- **非 root 用户支持 `systemd-run --user --scope` 硬 CPU 配额（`internal/daemon/spawn.go`）**：解除 `systemdRunArgsFor` 仅限 `euid == 0` 的限制；当 `euid > 0` 且当前用户的 `systemd --user` 管理器套接字就绪（优先检查 `$XDG_RUNTIME_DIR/systemd/private`，未设置时回退 `/run/user/<euid>/systemd/private`）时，自动通过 `systemd-run --user --quiet --no-ask-password --scope -p CPUQuota=<N>%` 拉起守护进程，未就绪或未开启用户级 cgroup v2 CPU 委派时仍沿用现有同步+异步两级无损回退直接拉起。
+- Display / daemon wire version **0.9.19**。
+
 ## [0.9.18] - 2026-12-08
 
 ### Changed

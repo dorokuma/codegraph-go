@@ -207,13 +207,14 @@ func TestDaemonAliveAtRejectsReusedPID(t *testing.T) {
 	}
 }
 
-// TestSystemdRunArgsGate: the quota scope wrapper only kicks in when
-// CPUQuotaPercent > 0 AND the process is root AND systemd-run is usable on
-// a systemd host; every other combination must return nil so the plain
-// spawn path runs.
+// TestSystemdRunArgsGate: the quota scope wrapper kicks in when
+// CPUQuotaPercent > 0 AND systemd-run is usable on Linux for either euid 0
+// (/run/systemd/system) or euid > 0 (user systemd private socket via
+// $XDG_RUNTIME_DIR or /run/user/<euid>); missing prerequisites return nil.
 func TestSystemdRunArgsGate(t *testing.T) {
 	self := "/root/.local/bin/codegraph-go"
 	args := []string{"-workdir", "/root/workspace"}
+	opts := &SpawnOpts{CPUQuotaPercent: 150}
 
 	if got := systemdRunArgs(self, args, nil); got != nil {
 		t.Fatalf("nil opts must not wrap: %v", got)
@@ -221,57 +222,91 @@ func TestSystemdRunArgsGate(t *testing.T) {
 	if got := systemdRunArgs(self, args, &SpawnOpts{}); got != nil {
 		t.Fatalf("zero quota must not wrap: %v", got)
 	}
-
-	// Non-root must never wrap regardless of host capabilities: creating a
-	// transient scope on the system manager requires euid 0.
-	if got := systemdRunArgsFor(1000, self, args, &SpawnOpts{CPUQuotaPercent: 150}); got != nil {
-		t.Fatalf("non-root euid must not wrap: %v", got)
+	if got := systemdRunArgsFor(-1, self, args, opts); got != nil {
+		t.Fatalf("negative euid must not wrap: %v", got)
 	}
 
-	got := systemdRunArgsFor(0, self, args, &SpawnOpts{CPUQuotaPercent: 150})
-	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
-		if got != nil {
-			t.Fatalf("non-systemd host must not wrap: %v", got)
-		}
-		t.Skip("no systemd on this host; argv shape covered on systemd hosts")
+	// Non-root without a user systemd private socket must return nil under
+	// both $XDG_RUNTIME_DIR and the /run/user/<euid> fallback.
+	emptyXDG := t.TempDir()
+	t.Setenv("XDG_RUNTIME_DIR", emptyXDG)
+	if got := systemdRunArgsFor(1000, self, args, opts); got != nil {
+		t.Fatalf("non-root without XDG user socket must not wrap: %v", got)
 	}
-	if _, err := exec.LookPath("systemd-run"); err != nil {
-		if got != nil {
+	oldRunUser := runUserDir
+	runUserDir = t.TempDir()
+	defer func() { runUserDir = oldRunUser }()
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	if got := systemdRunArgsFor(1000, self, args, opts); got != nil {
+		t.Fatalf("non-root without /run/user/<euid> socket must not wrap: %v", got)
+	}
+
+	_, lookErr := exec.LookPath("systemd-run")
+	if lookErr != nil {
+		if got := systemdRunArgsFor(0, self, args, opts); got != nil {
 			t.Fatalf("systemd-run absent must not wrap: %v", got)
 		}
 		t.Skip("systemd-run not on PATH in this environment")
 	}
-	if got == nil {
-		t.Fatal("systemd host + systemd-run + quota + root must produce argv")
-	}
-	joined := strings.Join(got, " ")
-	if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "--quiet") ||
-		!strings.Contains(joined, "--scope") || !strings.Contains(joined, "CPUQuota=150%") {
-		t.Fatalf("unexpected systemd-run argv: %v", got)
-	}
-	// --no-ask-password keeps the wrapper non-interactive: a detached spawn
-	// path must never block on an authorization prompt.
-	hasNoAsk := false
-	for _, a := range got {
-		if a == "--no-ask-password" {
-			hasNoAsk = true
-			break
+
+	checkArgv := func(got []string, wantUser bool) {
+		t.Helper()
+		if got == nil {
+			t.Fatalf("expected systemd-run argv (wantUser=%v), got nil", wantUser)
+		}
+		joined := strings.Join(got, " ")
+		if !strings.Contains(joined, "systemd-run") || !strings.Contains(joined, "--quiet") ||
+			!strings.Contains(joined, "--no-ask-password") || !strings.Contains(joined, "--scope") ||
+			!strings.Contains(joined, "CPUQuota=150%") {
+			t.Fatalf("unexpected systemd-run argv: %v", got)
+		}
+		hasUser := len(got) > 1 && got[1] == "--user"
+		if hasUser != wantUser {
+			t.Fatalf("argv --user=%v, want %v: %v", hasUser, wantUser, got)
+		}
+		sep := -1
+		for i, a := range got {
+			if a == "--" {
+				sep = i
+				break
+			}
+		}
+		if sep < 0 || sep+1 >= len(got) || got[sep+1] != self {
+			t.Fatalf("daemon binary must follow '--': %v", got)
 		}
 	}
-	if !hasNoAsk {
-		t.Fatalf("systemd-run argv must carry --no-ask-password: %v", got)
+
+	// Non-root with $XDG_RUNTIME_DIR/systemd/private present -> --user scope.
+	xdgWithSock := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(xdgWithSock, "systemd"), 0o700); err != nil {
+		t.Fatal(err)
 	}
-	// The daemon binary must follow the "--" separator verbatim.
-	sep := -1
-	for i, a := range got {
-		if a == "--" {
-			sep = i
-			break
+	if err := os.WriteFile(filepath.Join(xdgWithSock, "systemd", "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", xdgWithSock)
+	checkArgv(systemdRunArgsFor(1000, self, args, opts), true)
+
+	// Non-root with XDG_RUNTIME_DIR unset and /run/user/<euid>/systemd/private present.
+	t.Setenv("XDG_RUNTIME_DIR", "")
+	fbDir := filepath.Join(runUserDir, "1000", "systemd")
+	if err := os.MkdirAll(fbDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fbDir, "private"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkArgv(systemdRunArgsFor(1000, self, args, opts), true)
+
+	// Root (euid 0) -> system scope without --user when /run/systemd/system exists.
+	gotRoot := systemdRunArgsFor(0, self, args, opts)
+	if fi, err := os.Stat("/run/systemd/system"); err != nil || !fi.IsDir() {
+		if gotRoot != nil {
+			t.Fatalf("non-systemd host must not wrap root: %v", gotRoot)
 		}
+		return
 	}
-	if sep < 0 || sep+1 >= len(got) || got[sep+1] != self {
-		t.Fatalf("daemon binary must follow '--': %v", got)
-	}
+	checkArgv(gotRoot, false)
 }
 
 // TestSpawnDetachedSystemdRunAsyncFallback is the regression test for the
