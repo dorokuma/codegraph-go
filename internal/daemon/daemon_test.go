@@ -739,6 +739,7 @@ func TestServeConnSessionDeadlinePolicy(t *testing.T) {
 // fail deterministically: the connection registered as a session and
 // stayed stuck forever.
 func TestDaemonSilentConnNeverRegisters(t *testing.T) {
+	requireUnixDaemon(t)
 	// Socket token auth must not interfere: the silent-drop precedes token
 	// auth, and an ambient CODEGRAPH_MCP_TOKEN would otherwise mask an
 	// accidental registration regression with a token rejection.
@@ -847,6 +848,7 @@ func TestDaemonSilentConnNeverRegisters(t *testing.T) {
 // break. Token and write-auth behavior on this path are unchanged and not
 // re-tested here (they have their own coverage).
 func TestDaemonLegacyFirstLineStillReplayed(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -1014,6 +1016,7 @@ func TestDaemonSessionCapIsAtomic(t *testing.T) {
 // regression that conflated session silence with daemon idleness is also
 // caught (the daemon must stay up because a client is attached).
 func TestDaemonSilentSessionStaysConnectedAndServes(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -1102,6 +1105,7 @@ func TestDaemonSilentSessionStaysConnectedAndServes(t *testing.T) {
 // it was the last client, the daemon must idle-exit on the normal process
 // idle timer.
 func TestDaemonClientEOFReleasesSessionImmediately(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -1319,6 +1323,7 @@ func TestReadHelloParsesEOFWithoutTrailingNewline(t *testing.T) {
 }
 
 func TestDaemonStartStopRootLivenessIntervalNoRace(t *testing.T) {
+	requireUnixDaemon(t)
 	orig := rootLivenessInterval
 	t.Cleanup(func() { rootLivenessInterval = orig })
 	nop := func(context.Context, io.ReadWriteCloser) error { return nil }
@@ -1335,6 +1340,7 @@ func TestDaemonStartStopRootLivenessIntervalNoRace(t *testing.T) {
 }
 
 func TestDaemonStopWaitsForInFlightWatchdogShutdown(t *testing.T) {
+	requireUnixDaemon(t)
 	orig := rootLivenessInterval
 	rootLivenessInterval = 5 * time.Millisecond
 	t.Cleanup(func() { rootLivenessInterval = orig })

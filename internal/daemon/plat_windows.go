@@ -102,3 +102,17 @@ func detachedSysProcAttr() *syscall.SysProcAttr {
 		CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.DETACHED_PROCESS,
 	}
 }
+
+// resolveUserSystemdRuntimeDir is unavailable on Windows: there is no
+// systemd --user runtime directory and no cgroup v2 delegation, so the
+// non-root CPU-quota spawn path is always refused and callers fall back to a
+// plain spawn. Mirrors the ("", false) shape of the unix implementation.
+func resolveUserSystemdRuntimeDir(euid int) (string, bool) {
+	return "", false
+}
+
+// userSliceDelegatedCPU is always false on Windows (no cgroup v2); kept for
+// call-site symmetry with the unix implementation.
+func userSliceDelegatedCPU(uidStr string) bool {
+	return false
+}
