@@ -10,7 +10,7 @@
 
 **本地代码语法与调用关系 MCP 服务，支持 24 种语言与 19 个 Web 框架，帮助 AI 编程工具快速查定义、追调用链与评估修改影响面。**
 
-[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
+[![Release v0.10.0](https://img.shields.io/badge/Release-v0.10.0-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.10.0)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
 [![24 种语言](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#支持的语言与框架)
 [![19 个框架](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#支持的语言与框架)
@@ -39,12 +39,12 @@
 从 [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) 下载对应平台的二进制文件并校验 SHA-256 摘要：
 
 ```bash
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
-sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.10.0/codegraph-go-v0.10.0-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.10.0/codegraph-go-v0.10.0-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.10.0-linux-amd64.sha256
 
 mkdir -p ~/.local/bin
-install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
+install -m 0755 codegraph-go-v0.10.0-linux-amd64 ~/.local/bin/codegraph-go
 ```
 
 [`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`）是 `search`、`files` 及文本调用链回退的必需运行时依赖，使用前需安装并确保 `rg` 在 `PATH` 中。
@@ -68,6 +68,24 @@ Set-Location codegraph-go
 $env:CGO_ENABLED = "1"
 go build -o codegraph-go.exe .\cmd\codegraph-go
 ```
+
+### 原生 Windows（amd64）
+
+在[发布页](https://github.com/dorokuma/codegraph-go/releases)选一个同时提供以下两个资产的版本。在新目录中打开 PowerShell，输入该版本的 tag，下载并校验文件。
+
+```powershell
+$tag = Read-Host "Release tag (vX.Y.Z)"
+$exe = "codegraph-go-windows-amd64.exe"
+$base = "https://github.com/dorokuma/codegraph-go/releases/download/$tag"
+Invoke-WebRequest "$base/$exe.sha256" -OutFile "$exe.sha256" -ErrorAction Stop
+Invoke-WebRequest "$base/$exe" -OutFile $exe -ErrorAction Stop
+$expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split "\s+")[0]
+if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+```
+
+单独安装 ripgrep，并确认 MCP 客户端的 PATH 能运行 `rg --version`。将客户端的 stdio 命令设为已校验 `.exe` 的绝对路径。例如，启动参数可用 `-config C:/cg/config.yaml -workdir C:/src/app`，在该 YAML 中写入 `workdirs: ["C:/src/app"]`。Windows 直接运行 stdio 服务，每个项目索引只允许一个进程持有，查询期间也会持锁。切换客户端前先关闭持锁进程。
+
+`Windows native` 工作流将两个文件保存在名为 `windows-amd64` 的 Actions 构建产物中，供审阅。维护者从包含该工作流的 tag 发布 GitHub Release 时，`release.published` 事件触发 Windows 和 Linux 检查。两者通过后，工作流复核校验和，将两个文件附加到该版本，下载路径见上方脚本。仅推送分支或 tag、开 PR、手动运行工作流都不会上传 Release 资产。
 
 ## 配置说明
 

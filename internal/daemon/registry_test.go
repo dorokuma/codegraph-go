@@ -13,6 +13,7 @@ import (
 // elsewhere exist to prevent.
 func TestRegistryDirEmptyWhenHomeUnresolvable(t *testing.T) {
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 	if got := RegistryDir(); got != "" {
 		t.Fatalf("RegistryDir with unresolvable home = %q, want an empty string", got)
 	}
@@ -25,6 +26,7 @@ func TestRegistryDirEmptyWhenHomeUnresolvable(t *testing.T) {
 // never produce a relative path).
 func TestRegistrySkippedWhenHomeUnresolvable(t *testing.T) {
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 	cwd := t.TempDir()
 	t.Chdir(cwd)
 
@@ -51,6 +53,7 @@ func TestRegistrySkippedWhenHomeUnresolvable(t *testing.T) {
 func TestRegisterWritesUnderHome(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	root := t.TempDir()
 
 	Register(Record{Root: root, PID: 1, Version: "0.0.0", SocketPath: "/dev/null", StartedAt: 1})

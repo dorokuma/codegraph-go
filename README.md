@@ -10,7 +10,7 @@
 
 **Local syntax and call-graph MCP server that helps AI coding tools find definitions, trace call chains, and check edit impact across 24 languages.**
 
-[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
+[![Release v0.10.0](https://img.shields.io/badge/Release-v0.10.0-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.10.0)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
 [![24 Languages](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
 [![19 Frameworks](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
@@ -39,12 +39,12 @@
 Download the binary for your platform from [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) and verify its checksum:
 
 ```bash
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
-curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
-sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.10.0/codegraph-go-v0.10.0-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.10.0/codegraph-go-v0.10.0-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.10.0-linux-amd64.sha256
 
 mkdir -p ~/.local/bin
-install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
+install -m 0755 codegraph-go-v0.10.0-linux-amd64 ~/.local/bin/codegraph-go
 ```
 
 [`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) is a required runtime dependency for `search`, `files`, and text-based call-chain fallback queries, and must be available in `PATH`.
@@ -68,6 +68,24 @@ Set-Location codegraph-go
 $env:CGO_ENABLED = "1"
 go build -o codegraph-go.exe .\cmd\codegraph-go
 ```
+
+### Native Windows (amd64)
+
+Choose a tag whose [Release assets](https://github.com/dorokuma/codegraph-go/releases) include both files below. Run this in a new directory in PowerShell.
+
+```powershell
+$tag = Read-Host "Release tag (vX.Y.Z)"
+$exe = "codegraph-go-windows-amd64.exe"
+$base = "https://github.com/dorokuma/codegraph-go/releases/download/$tag"
+Invoke-WebRequest "$base/$exe.sha256" -OutFile "$exe.sha256" -ErrorAction Stop
+Invoke-WebRequest "$base/$exe" -OutFile $exe -ErrorAction Stop
+$expected = ((Get-Content "$exe.sha256" -Raw).Trim() -split "\s+")[0]
+if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 mismatch" }
+```
+
+Install ripgrep separately and confirm `rg --version` works on the MCP client’s PATH. Set the client’s stdio command to the absolute path of the verified `.exe`. For example, use the arguments `-config C:/cg/config.yaml -workdir C:/src/app` with `workdirs: ["C:/src/app"]` in that YAML file. Windows runs the server directly. One process owns each project index, including during queries. Close that client before opening another against the same index.
+
+The `Windows native` workflow stores the pair in the `windows-amd64` Actions artifact for review. Publishing a GitHub Release (`release.published`) from a tag containing the workflow triggers the Windows and Linux checks. After both pass, the workflow verifies the checksum and attaches the pair to that release at the paths above. A branch push, PR, manual run or tag push alone does not attach release assets.
 
 ## Configuration
 

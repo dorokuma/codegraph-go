@@ -59,7 +59,7 @@ func TestTruncateBody(t *testing.T) {
 }
 
 func TestStoragePathAndAbsPathRoundTrip(t *testing.T) {
-	wd := "/proj/root"
+	wd := t.TempDir()
 	got := StoragePath(wd, filepath.Join(wd, "pkg", "a.go"))
 	if got != "pkg/a.go" {
 		t.Fatalf("StoragePath abs → %q want pkg/a.go", got)
@@ -81,7 +81,7 @@ func TestStoragePathAndAbsPathRoundTrip(t *testing.T) {
 }
 
 func TestPathUnderRootRelativeKeyVsAbsFilter(t *testing.T) {
-	wd := "/proj/root"
+	wd := t.TempDir()
 	// Production index keys are workdir-relative.
 	if !PathUnderRoot("internal/server/tools.go", wd, filepath.Join(wd, "internal", "server")) {
 		t.Fatal("abs path= filter must match relative stored key")
@@ -120,7 +120,7 @@ func TestPathUnderRootSymlinkWorkdirRelativeKey(t *testing.T) {
 // (hand-crafted or malicious index rows) must be rejected with "" so callers
 // doing disk reads through AbsPath cannot be tricked out of the workspace.
 func TestAbsPathJailsEscapes(t *testing.T) {
-	wd := "/proj/root"
+	wd := t.TempDir()
 	escapes := []string{
 		"../../etc/passwd",
 		"pkg/../../../x",
@@ -146,7 +146,8 @@ func TestAbsPathJailsEscapes(t *testing.T) {
 		}
 	}
 	// Absolute stored keys (legacy out-of-workdir files) are kept as-is.
-	if got := AbsPath(wd, "/elsewhere/x.go"); got != "/elsewhere/x.go" {
+	outside := filepath.Join(t.TempDir(), "x.go")
+	if got := AbsPath(wd, outside); got != outside {
 		t.Errorf("absolute legacy key must pass through, got %q", got)
 	}
 }

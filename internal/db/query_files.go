@@ -278,8 +278,13 @@ func (d *DB) FindFileCandidatesContext(ctx context.Context, hint string) ([]stri
 
 	var patWheres []string
 	var patArgs []interface{}
+	column := "path"
+	if filepath.Separator == '\\' {
+		// Legacy rows may contain native Windows separators. Return the original key.
+		column = `replace(path, '\', '/')`
+	}
 	for pat := range patterns {
-		patWheres = append(patWheres, "path LIKE ? ESCAPE '\\'")
+		patWheres = append(patWheres, column+" LIKE ? ESCAPE '\\'")
 		patArgs = append(patArgs, pat)
 	}
 

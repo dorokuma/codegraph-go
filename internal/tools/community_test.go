@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -364,6 +365,7 @@ func TestCommunitySinglePassStatsWithLoopsDupsCrossAndContains(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
+	workdir := t.TempDir()
 	bigBody := strings.Repeat("// body\n", 512)
 	mkNode := func(name, file string, line int) int64 {
 		id, err := database.UpsertNode(&db.Node{
@@ -374,12 +376,12 @@ func TestCommunitySinglePassStatsWithLoopsDupsCrossAndContains(t *testing.T) {
 		}
 		return id
 	}
-	a1 := mkNode("A1", "/proj/a.go", 1)
-	a2 := mkNode("A2", "/proj/a.go", 2)
-	a3 := mkNode("A3", "/proj/a.go", 3)
-	b1 := mkNode("B1", "/proj/b.go", 1)
-	b2 := mkNode("B2", "/proj/b.go", 2)
-	b3 := mkNode("B3", "/proj/b.go", 3)
+	a1 := mkNode("A1", filepath.Join(workdir, "a.go"), 1)
+	a2 := mkNode("A2", filepath.Join(workdir, "a.go"), 2)
+	a3 := mkNode("A3", filepath.Join(workdir, "a.go"), 3)
+	b1 := mkNode("B1", filepath.Join(workdir, "b.go"), 1)
+	b2 := mkNode("B2", filepath.Join(workdir, "b.go"), 2)
+	b3 := mkNode("B3", filepath.Join(workdir, "b.go"), 3)
 
 	edges := []db.Edge{
 		{SourceID: a1, TargetID: a2, Kind: db.EdgeCalls, Line: 10, Provenance: "exact"},
@@ -399,7 +401,7 @@ func TestCommunitySinglePassStatsWithLoopsDupsCrossAndContains(t *testing.T) {
 		}
 	}
 
-	res, err := ToolCommunity(context.Background(), database, "/proj", CommunityArgs{Max: 10, MinSize: 2})
+	res, err := ToolCommunity(context.Background(), database, workdir, CommunityArgs{Max: 10, MinSize: 2})
 	if err != nil {
 		t.Fatalf("ToolCommunity: %v", err)
 	}

@@ -441,7 +441,7 @@ func (s *Server) toolSearch(ctx context.Context, _ *mcp.CallToolRequest, args se
 		}, nil, nil
 	}
 	perFile := searchPerFileCap(args.MaxResults)
-	outLines, err := rgEachRoot(roots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, roots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			fmt.Sprintf("--max-count=%d", perFile),
@@ -471,7 +471,7 @@ func (s *Server) toolSearch(ctx context.Context, _ *mcp.CallToolRequest, args se
 		// work because rg runs with cwd = projRoot.
 		rg.Args = append(rg.Args, rgExcludeArgs(projRoot, args.NoIgnore)...)
 		rg.Dir = projRoot
-		rg.Args = append(rg.Args, "--", args.Pattern, searchRoot)
+		rg.Args = append(rg.Args, "--", args.Pattern, rgSearchPath(projRoot, searchRoot))
 		return rg
 	})
 	if err != nil {
@@ -568,8 +568,8 @@ func (s *Server) toolFiles(ctx context.Context, _ *mcp.CallToolRequest, args fil
 	rg := exec.CommandContext(ctx, "rg", "--files", "-g", pattern)
 	rg.Args = append(rg.Args, rgExcludeArgs(projRoot, false)...)
 	rg.Dir = projRoot
-	rg.Args = append(rg.Args, searchRoot)
-	lines, _, err := rgOutputLines(rg, args.Max, rgMaxOutputBytes)
+	rg.Args = append(rg.Args, "--", rgSearchPath(projRoot, searchRoot))
+	lines, _, err := rgOutputLines(ctx, rg, args.Max, rgMaxOutputBytes)
 	if err != nil {
 		if len(lines) == 0 {
 			return nil, nil, fmt.Errorf("rg files: %w", err)
@@ -583,9 +583,12 @@ func (s *Server) toolFiles(ctx context.Context, _ *mcp.CallToolRequest, args fil
 	}
 	var b strings.Builder
 	for _, l := range lines {
+		if !filepath.IsAbs(l) {
+			l = filepath.Join(projRoot, l)
+		}
 		rel, err := filepath.Rel(searchRoot, l)
 		if err == nil {
-			fmt.Fprintln(&b, rel)
+			fmt.Fprintln(&b, filepath.ToSlash(rel))
 		}
 	}
 	text := truncateOutput(b.String(), defaultOutputChars)
@@ -749,7 +752,7 @@ func (s *Server) toolCallers(ctx context.Context, _ *mcp.CallToolRequest, args n
 	if rgCap > 200 {
 		rgCap = 200
 	}
-	outLines, err := rgEachRoot(searchRoots, rgCap, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, searchRoots, rgCap, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			"--fixed-strings",
@@ -762,7 +765,7 @@ func (s *Server) toolCallers(ctx context.Context, _ *mcp.CallToolRequest, args n
 		rg.Dir = root
 		// "--" ends flag parsing so a Name starting with "-" is matched
 		// literally instead of parsed as an rg flag (flag injection).
-		rg.Args = append(rg.Args, "--", args.Name, searchRoot)
+		rg.Args = append(rg.Args, "--", args.Name, rgSearchPath(root, searchRoot))
 		return rg
 	})
 	if err != nil {
@@ -839,7 +842,7 @@ func (s *Server) toolImpact(ctx context.Context, _ *mcp.CallToolRequest, args na
 			Content: []mcp.Content{&mcp.TextContent{Text: "no call edges in the graph; " + homeModeRefuseRg}},
 		}, nil, nil
 	}
-	outLines, err := rgEachRoot(searchRoots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
+	outLines, err := rgEachRoot(ctx, searchRoots, args.MaxResults, rgMaxOutputBytes, func(searchRoot string) *exec.Cmd {
 		rg := exec.CommandContext(ctx, "rg",
 			"--line-number", "--no-heading", "--color=never",
 			"--fixed-strings", "-c", "-w")
@@ -848,7 +851,7 @@ func (s *Server) toolImpact(ctx context.Context, _ *mcp.CallToolRequest, args na
 		rg.Args = append(rg.Args,
 			// "--" ends flag parsing so a Name starting with "-" is matched
 			// literally instead of parsed as an rg flag (flag injection).
-			"--", args.Name, searchRoot)
+			"--", args.Name, rgSearchPath(projRoot, searchRoot))
 		return rg
 	})
 	if err != nil {

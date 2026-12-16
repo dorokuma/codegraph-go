@@ -252,12 +252,12 @@ func TestResolveIndexedFile(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
-	workdir := "/workspace/myproj"
+	workdir := t.TempDir()
 	files := []string{
-		"/workspace/myproj/pkg/util/helper.go",
-		"/workspace/myproj/cmd/app/main.go",
-		"/workspace/myproj/internal/db/main.go",
-		"/outside/workspace/secret.go",
+		filepath.Join(workdir, "pkg/util/helper.go"),
+		filepath.Join(workdir, "cmd/app/main.go"),
+		filepath.Join(workdir, "internal/db/main.go"),
+		filepath.Join(t.TempDir(), "secret.go"),
 	}
 	for _, f := range files {
 		if err := database.UpsertFile(f, 100, 1000.0); err != nil {
@@ -269,7 +269,7 @@ func TestResolveIndexedFile(t *testing.T) {
 
 	// 1. Exact match within workdir
 	res, cands, err := resolveIndexedFile(ctx, database, workdir, "pkg/util/helper.go")
-	if err != nil || res != "/workspace/myproj/pkg/util/helper.go" || len(cands) != 0 {
+	if err != nil || res != files[0] || len(cands) != 0 {
 		t.Fatalf("exact match: got res=%q cands=%v err=%v", res, cands, err)
 	}
 
@@ -360,10 +360,11 @@ func TestToolNodeSummaryCapsTrailsAndOmitsBody(t *testing.T) {
 	database, cleanup := setupTestDB(t)
 	defer cleanup()
 
+	workdir := t.TempDir()
 	bigTargetBody := "SECRET_TARGET_BODY\n" + strings.Repeat("x := 1\n", 600)
 	bigNeighborBody := "SECRET_NEIGHBOR_BODY\n" + strings.Repeat("y := 2\n", 600)
 	targetID, err := database.UpsertNode(&db.Node{
-		Kind: db.KindFunction, Name: "Target", File: "/proj/pkg/target.go",
+		Kind: db.KindFunction, Name: "Target", File: filepath.Join(workdir, "pkg", "target.go"),
 		Line: 10, EndLine: 30, Body: bigTargetBody, Language: "go",
 	})
 	if err != nil {
@@ -371,32 +372,32 @@ func TestToolNodeSummaryCapsTrailsAndOmitsBody(t *testing.T) {
 	}
 	for i := 1; i <= 8; i++ {
 		callerID, err := database.UpsertNode(&db.Node{
-			Kind: db.KindFunction, Name: fmt.Sprintf("Caller_%d", i), File: "/proj/pkg/caller.go",
+			Kind: db.KindFunction, Name: fmt.Sprintf("Caller_%d", i), File: filepath.Join(workdir, "pkg", "caller.go"),
 			Line: 50 + i, EndLine: 60 + i, Body: bigNeighborBody, Language: "go",
 		})
 		if err != nil {
 			t.Fatalf("upsert caller %d: %v", i, err)
 		}
 		calleeID, err := database.UpsertNode(&db.Node{
-			Kind: db.KindFunction, Name: fmt.Sprintf("Callee_%d", i), File: "/proj/pkg/callee.go",
+			Kind: db.KindFunction, Name: fmt.Sprintf("Callee_%d", i), File: filepath.Join(workdir, "pkg", "callee.go"),
 			Line: 200 + i, EndLine: 210 + i, Body: bigNeighborBody, Language: "go",
 		})
 		if err != nil {
 			t.Fatalf("upsert callee %d: %v", i, err)
 		}
 		if _, err := database.UpsertEdge(&db.Edge{
-			SourceID: callerID, TargetID: targetID, Kind: db.EdgeCalls, File: "/proj/pkg/caller.go", Line: 100 + i,
+			SourceID: callerID, TargetID: targetID, Kind: db.EdgeCalls, File: filepath.Join(workdir, "pkg", "caller.go"), Line: 100 + i,
 		}); err != nil {
 			t.Fatalf("upsert caller edge %d: %v", i, err)
 		}
 		if _, err := database.UpsertEdge(&db.Edge{
-			SourceID: targetID, TargetID: calleeID, Kind: db.EdgeCalls, File: "/proj/pkg/target.go", Line: 15 + i,
+			SourceID: targetID, TargetID: calleeID, Kind: db.EdgeCalls, File: filepath.Join(workdir, "pkg", "target.go"), Line: 15 + i,
 		}); err != nil {
 			t.Fatalf("upsert callee edge %d: %v", i, err)
 		}
 	}
 
-	res, err := ToolNodeIn(context.Background(), database, "/proj", NodeArgs{Name: "Target"})
+	res, err := ToolNodeIn(context.Background(), database, workdir, NodeArgs{Name: "Target"})
 	if err != nil {
 		t.Fatalf("ToolNodeIn: %v", err)
 	}

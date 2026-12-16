@@ -43,6 +43,7 @@ func waitConnClosed(t *testing.T, conn net.Conn) {
 // every other session) survives. Before the recover, the panic escaped to
 // os.Exit and took the whole shared daemon down.
 func TestDaemonSessionPanicDoesNotKillDaemon(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -118,6 +119,7 @@ func TestDaemonSessionPanicDoesNotKillDaemon(t *testing.T) {
 // token is served. Token must never appear in log output (not asserted
 // mechanically here, but the code paths never format it).
 func TestDaemonTokenAuth(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -210,6 +212,7 @@ func TestDaemonTokenAuth(t *testing.T) {
 // existing trust model (socket permissions) applies — a hello without a
 // token is served (no behavior change for existing deployments).
 func TestDaemonTokenAuthDisabledByDefault(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -258,6 +261,7 @@ func TestDaemonTokenAuthDisabledByDefault(t *testing.T) {
 // instead of accepting connections when the socket cannot be chmod'd 0600
 // (audit medium: chmod failure used to log and continue Accept).
 func TestDaemonChmodFailureAbortsStart(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -281,6 +285,7 @@ func TestDaemonChmodFailureAbortsStart(t *testing.T) {
 
 // TestDaemonSocketPermissions0600 verifies that the bound socket file has 0600 permissions.
 func TestDaemonSocketPermissions0600(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -310,6 +315,7 @@ func TestDaemonSocketPermissions0600(t *testing.T) {
 // with umask 0077 protection at bind time before chmod runs, preventing any window
 // with broader-than-0600 / other access.
 func TestDaemonSocketCreationUmaskProtected(t *testing.T) {
+	requireUnixDaemon(t)
 	root := t.TempDir()
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
 		t.Fatal(err)
@@ -354,6 +360,7 @@ func TestDaemonSocketCreationUmaskProtected(t *testing.T) {
 // TestDaemonSocketFallbackPermissions verifies fallback candidate socket creation
 // also preserves 0600 permissions and functions normally.
 func TestDaemonSocketFallbackPermissions(t *testing.T) {
+	requireUnixDaemon(t)
 	long := strings.Repeat("a", 120)
 	root := filepath.Join(t.TempDir(), long, "proj")
 	if err := os.MkdirAll(CodeGraphDir(root), 0o755); err != nil {
@@ -410,6 +417,7 @@ func TestDaemonSocketFallbackPermissions(t *testing.T) {
 // TestListenUnixWithUmaskConcurrent verifies concurrent calls to listenUnixWithUmask
 // do not race or leak corrupted umask.
 func TestListenUnixWithUmaskConcurrent(t *testing.T) {
+	requireUnixDaemon(t)
 	dir := t.TempDir()
 	const n = 10
 	var wg sync.WaitGroup

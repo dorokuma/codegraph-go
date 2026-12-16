@@ -193,7 +193,7 @@ func ToolAffected(ctx context.Context, database *db.DB, workdir string, args Aff
 			if rel == "" {
 				rel = file
 			}
-			testFiles = append(testFiles, rel)
+			testFiles = append(testFiles, filepath.ToSlash(rel))
 		}
 	}
 

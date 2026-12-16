@@ -165,7 +165,7 @@ func relativizeRgOutput(out string, projRoot string) string {
 // backstop).
 // rgEachRoot runs rg once per root and merges lines, stopping at the same
 // line/byte caps as a single rgOutputLines call.
-func rgEachRoot(roots []string, maxLines, maxBytes int, build func(root string) *exec.Cmd) ([]string, error) {
+func rgEachRoot(ctx context.Context, roots []string, maxLines, maxBytes int, build func(root string) *exec.Cmd) ([]string, error) {
 	var all []string
 	var firstErr error
 	remainLines := maxLines
@@ -174,7 +174,7 @@ func rgEachRoot(roots []string, maxLines, maxBytes int, build func(root string) 
 		if remainLines <= 0 || remainBytes <= 0 {
 			break
 		}
-		lines, _, err := rgOutputLines(build(root), remainLines, remainBytes)
+		lines, _, err := rgOutputLines(ctx, build(root), remainLines, remainBytes)
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -193,7 +193,7 @@ func rgEachRoot(roots []string, maxLines, maxBytes int, build func(root string) 
 	return all, nil
 }
 
-func rgOutputLines(cmd *exec.Cmd, maxLines, maxBytes int) (lines []string, truncated bool, err error) {
+func rgOutputLines(ctx context.Context, cmd *exec.Cmd, maxLines, maxBytes int) (lines []string, truncated bool, err error) {
 	if maxLines <= 0 {
 		maxLines = 1 << 30
 	}
@@ -272,6 +272,9 @@ done:
 	}
 wait:
 	werr := cmd.Wait()
+	if err := ctx.Err(); err != nil {
+		return lines, false, err
+	}
 	if werr != nil {
 		if ee, ok := werr.(*exec.ExitError); ok && ee.ExitCode() == 1 {
 			// rg's "no matches" exit: not an error.

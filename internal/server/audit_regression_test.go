@@ -44,7 +44,7 @@ func TestRgOutputLinesLineCap(t *testing.T) {
 	}
 	f := writeMatchFile(t, 5000)
 	cmd := exec.Command("rg", "--line-number", "--no-heading", "--color=never", "--fixed-strings", "match line", f)
-	lines, truncated, err := rgOutputLines(cmd, 100, 1<<30)
+	lines, truncated, err := rgOutputLines(context.Background(), cmd, 100, 1<<30)
 	if err != nil {
 		t.Fatalf("rgOutputLines: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestRgOutputLinesByteCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("rg", "--no-heading", "--color=never", "--fixed-strings", "aaaa", f)
-	lines, truncated, err := rgOutputLines(cmd, 1<<30, 1024)
+	lines, truncated, err := rgOutputLines(context.Background(), cmd, 1<<30, 1024)
 	if err != nil {
 		t.Fatalf("rgOutputLines: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestRgOutputLinesNoMatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command("rg", "--no-heading", "--color=never", "--fixed-strings", "zzz-no-such-match", f)
-	lines, truncated, err := rgOutputLines(cmd, 100, 1<<30)
+	lines, truncated, err := rgOutputLines(context.Background(), cmd, 100, 1<<30)
 	if err != nil {
 		t.Fatalf("rg exit 1 (no matches) must not be an error, got: %v", err)
 	}
@@ -122,7 +122,7 @@ func TestRgOutputLinesError(t *testing.T) {
 	}
 	cmd := exec.Command("rg", "--no-heading", "--color=never", "--fixed-strings", "x",
 		filepath.Join(t.TempDir(), "does-not-exist"))
-	if _, _, err := rgOutputLines(cmd, 100, 1<<30); err == nil {
+	if _, _, err := rgOutputLines(context.Background(), cmd, 100, 1<<30); err == nil {
 		t.Fatal("expected error for nonexistent search root")
 	}
 	if cmd.ProcessState == nil {
@@ -151,7 +151,7 @@ func TestRgOutputLinesKilledByContext(t *testing.T) {
 	cmd.Env = append(os.Environ(), "CG_RG_OUTPUT_HELPER=1")
 
 	start := time.Now()
-	_, _, err := rgOutputLines(cmd, 1<<30, 1<<30)
+	_, _, err := rgOutputLines(ctx, cmd, 1<<30, 1<<30)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("expected error: child was killed by ctx")

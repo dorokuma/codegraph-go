@@ -28,8 +28,18 @@ func TestFindNearestCodeGraphRoot(t *testing.T) {
 	// sibling without index → empty (must NOT climb into A)
 	empty := filepath.Join(base, "projC")
 	os.MkdirAll(empty, 0o755)
-	if got := db.FindNearestCodeGraphRoot(empty); got != "" {
-		t.Fatalf("unindexed sibling should be empty, got %q", got)
+	var wantAncestor string
+	for dir := base; ; dir = filepath.Dir(dir) {
+		if info, err := os.Lstat(filepath.Join(dir, ".codegraph")); err == nil && info.IsDir() {
+			wantAncestor = dir
+			break
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	if got := db.FindNearestCodeGraphRoot(empty); got != wantAncestor {
+		t.Fatalf("unindexed sibling: got %q, want ancestor %q", got, wantAncestor)
 	}
 	if !db.IsIndexed(a) {
 		t.Fatal("IsIndexed(A)")

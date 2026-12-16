@@ -2,10 +2,10 @@ package db
 
 import (
 	"errors"
+	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -26,10 +26,10 @@ func TestOpenWrapsErrIndexInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := filelock.Try(lockFile); err != nil {
 		t.Skipf("could not take flock in this environment: %v", err)
 	}
-	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
+	defer func() { _ = filelock.Unlock(lockFile) }()
 
 	db, err := Open(dir)
 	if err == nil {

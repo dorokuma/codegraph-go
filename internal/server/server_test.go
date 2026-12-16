@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -15,10 +17,19 @@ import (
 	"github.com/dorokuma/codegraph-go/internal/sync"
 )
 
+func canonicalTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestResolvePath(t *testing.T) {
 	// resolvePathIn now rejects nonexistent targets (no ghost paths handed to
 	// rg), so the workspace and the resolved paths must exist on disk.
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "workdir")
 	if err := os.MkdirAll(filepath.Join(ws, "subdir", "nested"), 0o755); err != nil {
 		t.Fatal(err)
@@ -58,7 +69,7 @@ func TestResolvePath(t *testing.T) {
 // path — rg would otherwise exit with status 2 ("No such file or
 // directory"). Existing subdirectories must still resolve.
 func TestResolvePathInPerRootGhostPath(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "codegraph-go")
 	if err := os.MkdirAll(filepath.Join(ws, "internal", "server"), 0o755); err != nil {
 		t.Fatal(err)
@@ -101,7 +112,7 @@ func TestResolvePathInPerRootGhostPath(t *testing.T) {
 // e.g. /root) with an existing project subdirectory must keep resolving
 // project-level queries like search path=codegraph-go.
 func TestResolvePathInMainLibProjectPrefix(t *testing.T) {
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	ws := filepath.Join(base, "workdir")
 	proj := filepath.Join(ws, "codegraph-go")
 	if err := os.MkdirAll(filepath.Join(proj, "internal"), 0o755); err != nil {
@@ -121,7 +132,7 @@ func TestResolvePathInMainLibProjectPrefix(t *testing.T) {
 func TestResolvePathSymlinkEscape(t *testing.T) {
 	// B6/W8: a symlink inside the workspace pointing outside must be rejected
 	// by resolvePath/resolvePathIn (search/files/explore all go through it).
-	base := t.TempDir()
+	base := canonicalTempDir(t)
 	outside := filepath.Join(base, "outside")
 	if err := os.MkdirAll(outside, 0o755); err != nil {
 		t.Fatal(err)
@@ -132,11 +143,17 @@ func TestResolvePathSymlinkEscape(t *testing.T) {
 	}
 	evil := filepath.Join(ws, "evil")
 	if err := os.Symlink(outside, evil); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 	good := filepath.Join(ws, "good")
 	inner := filepath.Join(ws, "sub")
 	if err := os.Symlink(inner, good); err != nil {
+		if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
+			t.Skipf("symlink privilege unavailable: %v", err)
+		}
 		t.Fatal(err)
 	}
 
@@ -318,13 +335,14 @@ func TestResolveProjectDefaultAndNearest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer s.closeProjectCache()
+	defer s.releaseProject(root)
 	if root != other {
 		t.Fatalf("nearest other = %q want %q", root, other)
 	}
 	if database == defDB {
 		t.Fatal("should open a different DB for other project")
 	}
-	s.closeProjectCache()
 
 	// unindexed path (no .codegraph anywhere up the tree → error before the
 	// workdir whitelist even applies)
@@ -565,6 +583,7 @@ func TestExtraWatcherStartFailureRecordedForStatus(t *testing.T) {
 	s.BgWg.Add(1)
 	backgroundIndexAndWatch(s, false)
 
+	defer s.closeProjectCache()
 	if !s.ExtraWatcherStartFailed[extra] {
 		t.Fatalf("extra watcher start failure must be recorded per root, got %v (primary WatcherStartFailed=%v)", s.ExtraWatcherStartFailed, s.WatcherStartFailed.Load())
 	}

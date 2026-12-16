@@ -9,13 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/dorokuma/codegraph-go/internal/cgdir"
-	"golang.org/x/sys/unix"
 )
 
 // SpawnOpts carries parent CLI flags the detached daemon should inherit.
@@ -185,7 +182,7 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 		c := exec.Command(name, cargs...)
 		c.Env = filtered
 		c.Dir = root
-		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		c.SysProcAttr = detachedSysProcAttr()
 		c.Stdout = logFile
 		c.Stderr = logFile
 		c.Stdin = nil
@@ -315,13 +312,10 @@ func SpawnDetached(root string, opts *SpawnOpts) error {
 // normalization re-check needed), and every failure closes its own fd
 // before returning so the caller never spawns a blind child.
 func openDaemonLog(logPath string) (*os.File, error) {
-	fd, err := unix.Open(logPath,
-		unix.O_RDWR|unix.O_APPEND|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC,
-		0o600)
+	f, err := openAppendCreateNoFollow(logPath, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), logPath)
 	fi, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
@@ -516,74 +510,6 @@ func withEnvVar(base []string, key, val string) []string {
 		out = append(out, e)
 	}
 	return append(out, prefix+val)
-}
-
-// resolveUserSystemdRuntimeDir validates that euid > 0 owns a mode-0700
-// runtime directory with an AF_UNIX socket at systemd/private, runs inside
-// 0::/user.slice/user-<euid>.slice/, and has the cgroup v2 "cpu" controller
-// delegated to user@<euid>.service.
-func resolveUserSystemdRuntimeDir(euid int) (string, bool) {
-	if euid <= 0 {
-		return "", false
-	}
-	uidStr := strconv.Itoa(euid)
-	runtimeDir := filepath.Join(runUserDir, uidStr)
-	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
-		if !filepath.IsAbs(xdg) {
-			return "", false
-		}
-		runtimeDir = filepath.Clean(xdg)
-	}
-	fi, err := os.Lstat(runtimeDir)
-	if err != nil || !fi.IsDir() || fi.Mode().Perm()&0o077 != 0 {
-		return "", false
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uint32(euid) {
-		return "", false
-	}
-	if dfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd")); err != nil || !dfi.IsDir() {
-		return "", false
-	}
-	sfi, err := os.Lstat(filepath.Join(runtimeDir, "systemd", "private"))
-	if err != nil || sfi.Mode()&os.ModeSocket == 0 {
-		return "", false
-	}
-	if !userSliceDelegatedCPU(uidStr) {
-		return "", false
-	}
-	return runtimeDir, true
-}
-
-// userSliceDelegatedCPU checks that /proc/self/cgroup places the caller under
-// 0::/user.slice/user-<uid>.slice/ and that user@<uid>.service exposes "cpu"
-// in cgroup.controllers so systemd-run --user --scope can enforce CPUQuota.
-func userSliceDelegatedCPU(uidStr string) bool {
-	cgRaw, err := os.ReadFile(procSelfCgroup)
-	if err != nil {
-		return false
-	}
-	wantPrefix := "0::/user.slice/user-" + uidStr + ".slice/"
-	inUserSlice := false
-	for _, line := range strings.Split(string(cgRaw), "\n") {
-		if strings.HasPrefix(line, wantPrefix) {
-			inUserSlice = true
-			break
-		}
-	}
-	if !inUserSlice {
-		return false
-	}
-	ctrlPath := filepath.Join(sysFsCgroupRoot, "user.slice", "user-"+uidStr+".slice", "user@"+uidStr+".service", "cgroup.controllers")
-	ctrlRaw, err := os.ReadFile(ctrlPath)
-	if err != nil {
-		return false
-	}
-	for _, c := range strings.Fields(string(ctrlRaw)) {
-		if c == "cpu" {
-			return true
-		}
-	}
-	return false
 }
 
 // systemdRunArgs returns the argv for launching the daemon through a

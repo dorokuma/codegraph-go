@@ -174,10 +174,16 @@ func PathUnderRoot(file, workdir, root string) bool {
 		return true
 	}
 	realWd, err := filepath.EvalSymlinks(workdir)
-	if err != nil || realWd == "" || realWd == filepath.Clean(workdir) {
+	if err != nil || realWd == "" {
 		return false
 	}
-	return pathKeyUnderRoot(StoragePath(realWd, file), StoragePath(realWd, root))
+	rootKey := StoragePath(realWd, root)
+	if filepath.IsAbs(rootKey) {
+		if realRoot, err := filepath.EvalSymlinks(root); err == nil {
+			rootKey = StoragePath(realWd, realRoot)
+		}
+	}
+	return pathKeyUnderRoot(StoragePath(workdir, file), rootKey) || pathKeyUnderRoot(StoragePath(realWd, file), rootKey)
 }
 
 func pathKeyUnderRoot(fileKey, rootKey string) bool {
@@ -205,6 +211,9 @@ func AbsPath(workdir, stored string) string {
 	}
 	if filepath.IsAbs(stored) {
 		return filepath.Clean(stored)
+	}
+	if filepath.Separator == '\\' && !filepath.IsLocal(stored) {
+		return ""
 	}
 	if workdir == "" {
 		return filepath.Clean(stored)

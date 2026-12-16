@@ -3,11 +3,20 @@ package daemon
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
+func requireUnixDaemon(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows uses direct stdio without a daemon socket")
+	}
+}
+
 func TestSocketCandidatesInProject(t *testing.T) {
+	requireUnixDaemon(t)
 	root := "/tmp/cg-short-root"
 	c := SocketCandidates(root)
 	if len(c) < 1 {
@@ -26,6 +35,7 @@ func TestSocketCandidatesInProject(t *testing.T) {
 }
 
 func TestSocketCandidatesLongPathFallsToTmp(t *testing.T) {
+	requireUnixDaemon(t)
 	// Build a root so in-project sock exceeds limit.
 	long := strings.Repeat("a", 120)
 	root := filepath.Join("/tmp", long, "proj")

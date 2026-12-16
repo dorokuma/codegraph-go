@@ -1,16 +1,18 @@
+//go:build unix
+
 package daemon
 
 import (
 	"bufio"
 	"errors"
 	"fmt"
+	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -136,10 +138,10 @@ func TestEnsureAndDialSelfHealsInvisibleHolder(t *testing.T) {
 	for time.Now().Before(deadline) {
 		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err == nil {
-			if ferr := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); ferr != nil {
+			if ferr := filelock.Try(f); ferr != nil {
 				held = true
 			}
-			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = filelock.Unlock(f)
 			_ = f.Close()
 		}
 		if held {
