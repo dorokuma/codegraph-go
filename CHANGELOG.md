@@ -5,11 +5,14 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-16
+
 ### Added
 - Windows amd64 now runs the native stdio server in direct mode, with a per-index Windows file lock. Published releases include the executable and its SHA-256 checksum.
 
 ### Changed
 - Windows uses slash-separated index paths for status, files and affected results. Directory exclusion globs preserve escapes across platforms, and cancelled ripgrep searches report cancellation.
+- Display / daemon wire version **0.10.0**（同步更新双语 README 发布版本引用）。
 
 ## [0.9.19] - 2026-12-10
 
