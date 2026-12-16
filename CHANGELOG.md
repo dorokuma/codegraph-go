@@ -5,8 +5,13 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-16
+
 ### Fixed
 - Stop and unregister daemon signal watchers on shutdown, preventing leaks across repeated in-process daemon runs.
+
+### Changed
+- Display / daemon wire version **0.10.1**（同步更新双语 README 发布版本引用）。
 
 ## [0.10.0] - 2026-12-16
 
