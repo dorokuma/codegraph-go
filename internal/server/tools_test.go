@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/dorokuma/codegraph-go/internal/daemon"
@@ -410,14 +411,109 @@ func TestToolCodegraphMissingAction(t *testing.T) {
 
 func TestNewMCPServerOnlyCodegraphTool(t *testing.T) {
 	s, _ := setupToolServer(t)
-	srv := NewMCPServer(s)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	srv := NewMCPServerWithAuth(s, daemon.WriteAuth{Allowed: true, Reason: "test"}, nil)
 	if srv == nil {
 		t.Fatal("nil server")
 	}
-	// Smoke: dispatcher path used by MCP registration stays wired.
-	_, _, err := s.toolCodegraph(context.Background(), nil, codegraphArgs{Action: "status"})
+	if NewMCPServer(s) == nil {
+		t.Fatal("NewMCPServer returned nil")
+	}
+
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := srv.Connect(ctx, serverTransport, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("server connect: %v", err)
+	}
+	defer ss.Close()
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.0.1"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	defer cs.Close()
+
+	listed, err := cs.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(listed.Tools) != 1 || listed.Tools[0].Name != "codegraph" {
+		names := make([]string, len(listed.Tools))
+		for i, tool := range listed.Tools {
+			names[i] = tool.Name
+		}
+		t.Fatalf("expected exactly one tool named \"codegraph\", got %v", names)
+	}
+
+	publishedActions := []string{
+		"explore", "search", "files", "node", "callers", "callees", "impact",
+		"status", "affected", "communities", "store_fact", "search_facts",
+	}
+	if !reflect.DeepEqual(codegraphActions, publishedActions) {
+		t.Fatalf("codegraphActions=%v want %v", codegraphActions, publishedActions)
+	}
+
+	actionProp := codegraphInputSchema.Properties["action"]
+	if actionProp == nil {
+		t.Fatal("codegraphInputSchema missing \"action\" property")
+	}
+	gotEnum := make([]string, len(actionProp.Enum))
+	for i, v := range actionProp.Enum {
+		str, ok := v.(string)
+		if !ok {
+			t.Fatalf("codegraphInputSchema action enum[%d] = %T, want string", i, v)
+		}
+		gotEnum[i] = str
+	}
+	if !reflect.DeepEqual(gotEnum, publishedActions) {
+		t.Fatalf("codegraphInputSchema action enum = %v, want %v", gotEnum, publishedActions)
+	}
+
+	// Verify the wire-serialized schema returned by tools/list matches as well.
+	rawSchema, err := json.Marshal(listed.Tools[0].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal wire InputSchema: %v", err)
+	}
+	var wireSchema struct {
+		Properties struct {
+			Action struct {
+				Enum []string `json:"enum"`
+			} `json:"action"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(rawSchema, &wireSchema); err != nil {
+		t.Fatalf("unmarshal wire InputSchema: %v", err)
+	}
+	if !reflect.DeepEqual(wireSchema.Properties.Action.Enum, publishedActions) {
+		t.Fatalf("wire action enum = %v, want %v", wireSchema.Properties.Action.Enum, publishedActions)
+	}
+
+	// Verify every published action dispatches through switch args.Action (never hitting "unknown action").
+	dispatchArgs := map[string]codegraphArgs{
+		"explore":      {Action: "explore", Query: "Alpha"},
+		"search":       {Action: "search", Pattern: "Alpha"},
+		"files":        {Action: "files", Pattern: "*.go"},
+		"node":         {Action: "node", Name: "Alpha"},
+		"callers":      {Action: "callers", Name: "Beta"},
+		"callees":      {Action: "callees", Name: "Alpha"},
+		"impact":       {Action: "impact", Name: "Gamma"},
+		"status":       {Action: "status"},
+		"affected":     {Action: "affected", Files: []string{"alpha.go"}},
+		"communities":  {Action: "communities"},
+		"store_fact":   {Action: "store_fact", TargetFile: "alpha.go", TargetSymbol: "Alpha", Content: "contract guard fact", Author: "test"},
+		"search_facts": {Action: "search_facts", Query: "contract guard fact"},
+	}
+	for _, act := range publishedActions {
+		args, ok := dispatchArgs[act]
+		if !ok {
+			t.Fatalf("missing dispatch fixture for published action %q", act)
+		}
+		if _, _, err := s.toolCodegraph(ctx, nil, args); err != nil {
+			t.Fatalf("dispatch action %q failed: %v", act, err)
+		}
 	}
 }
 

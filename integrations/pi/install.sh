@@ -2,7 +2,7 @@
 # install.sh — 把仓库版 Pi 扩展同步安装到 ~/.pig/agent/extensions/。
 #
 # 背景：deploy.sh 只部署 Go 二进制，Pi 扩展（integrations/pi/codegraph-go.ts）
-# 的同步此前依赖 integrations/pi/README.md 的手工 install，容易漏——部署副本
+# 的同步此前依赖手工 install，容易漏——部署副本
 # 曾落后仓库一个提交，旧版 formatCleanText 会把 codegraph 返回的代码围栏与
 # file:line:content 二次剥掉，导致 action=node / includeCode=true 拿不到源码
 # 正文。本脚本把该步骤收进 deploy.sh，也可单独执行验证：
@@ -15,8 +15,7 @@
 # 幂等：目标 md5 与源一致时报告未变化且不重写（不动 mtime）。
 # 失败语义：所有校验/IO 失败都必须有可见输出（stderr）并非零退出——
 # 静默失败正是本次要消灭的漂移形态（原 md5 失效路径实测为静默 exit 127、
-# stdout/stderr 全空）。R2 双审 must-fix，详见 .agents/notes/
-# 20261003-pi-ext-deploy-sync.md。
+# stdout/stderr 全空）。R2 双审 must-fix。
 set -euo pipefail
 
 fail() { echo "install.sh FAILED: $*" >&2; exit 1; }

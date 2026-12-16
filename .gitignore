@@ -3,9 +3,6 @@
 /codegraph-go
 /codegraph-go.bak
 
-# ctxmode session db
-context_mode.db*
-
 # Go build/test artifacts
 *.test
 *.out
@@ -24,9 +21,6 @@ __pycache__/
 
 # coverage
 coverage.out
-
-# notes index
-.agents/notes/INDEX.md
 
 # override global ~/.config/git/ignore which ignores AGENTS.md;
 # AGENTS.md is a required L2 deliverable and must be tracked

@@ -3,74 +3,70 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg">
-  <img alt="codegraph-go 标志" src="assets/logo-dark.svg" width="64" height="64">
+  <img alt="codegraph-go logo" src="assets/logo-dark.svg" width="64" height="64">
 </picture>
 
 # codegraph-go
 
-**别让 AI 靠盲目 `grep` 猜代码结构——本地 Go MCP 代码图谱服务，秒建 24 种语言与 19 个 Web 框架调用链，一条请求查清上下游影响面。**
+**本地代码语法与调用关系 MCP 服务，支持 24 种语言与 19 个 Web 框架，帮助 AI 编程工具快速查定义、追调用链与评估修改影响面。**
 
+[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
-[![24 Languages](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#supported-languages)
-[![19 Frameworks](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#supported-languages)
-[![MCP Server](https://img.shields.io/badge/MCP-Server-f59e0b?style=flat-square&labelColor=18181b)](https://modelcontextprotocol.io)
+[![24 种语言](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#支持的语言与框架)
+[![19 个框架](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#支持的语言与框架)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square&labelColor=18181b)](LICENSE)
 
-[快速开始](#快速开始) · [核心特性](#核心特性) · [查询动作](#核心查询动作) · [架构](#架构)
+[核心特性](#核心特性) · [安装方式](#安装方式) · [配置说明](#配置说明) · [查询动作速查](#查询动作速查) · [支持的语言与框架](#支持的语言与框架) · [开发与检查](#开发与检查)
 
 [English](README.md) · **简体中文**
 
 </div>
 
-## 架构
-
-```mermaid
-flowchart LR
-    A["源码仓库<br/>24 种语言"] --> B["共享 Go Daemon<br/>2 秒防抖 · SHA-256"]
-    B --> C[".codegraph/codegraph.db<br/>SQLite"]
-    C --> D["单一 MCP 工具<br/>codegraph(action=…)"]
-    D --> E["AI Agent<br/>callers · impact · affected"]
-```
-
-**一次调用，胜过十次盲搜。** 直接问 Agent：「谁在调 `ResolveAll`？改它会炸什么？」
-
-```text
-# ❌ 以前：grep -rn "ResolveAll" → 30 条结果 → 翻 5 个文件 → 还在猜
-
-# ✅ 现在：一次工具调用
-codegraph(action="explore", query="ResolveAllContext", skipCode=false)
-→ 定义 + 签名 + 源码
-→ 调用方：orchestrator.IndexAll、orchestrator.IndexAllWithProgress
-→ 被调方：resolver.resolveOneContext → matcher.MatchName
-
-# 追问爆炸半径
-codegraph(action="impact", name="ResolveAllContext")
-→ 按关联次数排序的受影响文件（遍历 2 跳）
-```
+`codegraph-go` 在项目本地维护 `.codegraph/codegraph.db` 索引库，自动提取代码符号、包导入、Web 路由和跨文件调用关系。所有功能统一浓缩在单个 `codegraph(action=...)` MCP 工具中，减少工具定义占用的上下文窗口。
 
 ## 核心特性
 
-| | |
-|---|---|
-| 🕸️ **真调用图，不是盲搜 `grep`** | `explore` / `callers` / `callees` / `impact` / `affected` / `communities` 一次调用查清上下游 |
-| 🧰 **单工具路由，省 Schema Token** | 10+ 种图谱/全文/笔记能力聚合成一个 `codegraph(action=…)` 工具——每条提示词少背一堆 schema |
-| 🌐 **24 种语言 · 19 个框架 · 7 种跨语言桥** | 15 种语言 Tree-sitter AST + Vue/Svelte/Astro SFC + 6 种正则兜底，打通 CGo、Python ctypes、React Native、Swift↔Objective-C 等跨语言边 |
-| 🔄 **Unix 共享 Daemon，2 秒自动同步** | 每个项目一个进程独占 `.codegraph/codegraph.db`，瘦 stdio 代理经 Unix socket 接入；SHA-256 内容哈希跳过未变文件，worktree 被删后 daemon 自动退出 |
-| 🧠 **AI 跨会话代码记忆** | `store_fact` / `search_facts` 把踩坑、决策、约束钉在具体符号上——重建索引也不丢 |
-| 📦 **单二进制、内嵌纯 Go SQLite，零外部服务** | 开箱即用——没有要伺候的外部数据库，离线也能跑 |
+- **快速定位代码关系**：支持查函数定义、查上下游调用方、按层级评估修改波及面，也能根据改动文件反查受影响的关联测试文件。
+- **覆盖 24 种语言与 19 个 Web 框架**：结合 Tree-sitter 语法树与单文件组件解析，自动将 HTTP 接口和前端路由关联到对应的处理函数。
+- **同目录共享后台守护进程（Linux 与 macOS）**：打开同一目录的多个代理会话会自动复用同一个 Unix 套接字守护进程（最多支持 64 个并发会话），避免重复建索引和数据库锁冲突；Windows 自动以单进程直连模式运行。
+- **文件改动实时增量更新**：后台自动监听源码变更，跳过内容未变的文件；无活跃连接满 5 分钟后自动退出，不常驻占用资源。
+- **只读子代理写入保护**：全部 11 项代码查询功能对所有会话开放。Linux 下支持跨会话检查对端进程链，当 `DISPATCH_READONLY=1`、显式设为非 `worker` 角色，或在受管子代理终端下未获父进程授予 `worker` 角色时拒绝 `store_fact` 写入；macOS 与 Windows 仅检查服务进程自身的环境变量。
 
-## 快速开始
+## 安装方式
 
-### 1. 构建
+### 下载预编译二进制
+
+从 [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) 下载对应平台的二进制文件并校验 SHA-256 摘要：
 
 ```bash
-# 前置：Go 1.25+、C 编译器工具链（tree-sitter 需要 CGO），
-# 且 PATH 上有 ripgrep（rg）
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
+
+mkdir -p ~/.local/bin
+install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
+```
+
+[`ripgrep`](https://github.com/BurntSushi/ripgrep)（`rg`）是 `search`、`files` 及文本调用链回退的必需运行时依赖，使用前需安装并确保 `rg` 在 `PATH` 中。
+
+### 从源码编译
+
+源码编译需要安装 **Go 1.25+** 与 **C/C++ 编译器**（Linux 安装 `gcc` 或 `clang`，macOS 安装 Xcode Command Line Tools，Windows 安装 MinGW-w64 `gcc`），编译时开启 `CGO_ENABLED=1`：
+
+```bash
+# Linux 与 macOS
 git clone https://github.com/dorokuma/codegraph-go.git
 cd codegraph-go
-CGO_ENABLED=1 go build -o codegraph-go ./cmd/codegraph-go
+mkdir -p ~/.local/bin
+CGO_ENABLED=1 go build -o ~/.local/bin/codegraph-go ./cmd/codegraph-go
+```
 
-# 放进 PATH
-cp codegraph-go ~/.local/bin/codegraph-go
+```powershell
+# Windows (PowerShell，需将 MinGW-w64 gcc 加入 PATH)
+git clone https://github.com/dorokuma/codegraph-go.git
+Set-Location codegraph-go
+$env:CGO_ENABLED = "1"
+go build -o codegraph-go.exe .\cmd\codegraph-go
 ```
 
 ### 原生 Windows（amd64）
@@ -91,9 +87,11 @@ if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 m
 
 `Windows native` 工作流将两个文件保存在名为 `windows-amd64` 的 Actions 构建产物中，供审阅。维护者从包含该工作流的 tag 发布 GitHub Release 时，`release.published` 事件触发 Windows 和 Linux 检查。两者通过后，工作流复核校验和，将两个文件附加到该版本，下载路径见上方脚本。仅推送分支或 tag、开 PR、手动运行工作流都不会上传 Release 资产。
 
-### 2. 接入你的 MCP 客户端
+## 配置说明
 
-**Claude Code / Cursor** —— 写入项目 `.mcp.json` 或客户端 MCP 配置：
+### 标准 MCP 客户端（Claude Code / Cursor / Gemini CLI / Zed）
+
+在客户端的 MCP 配置中注册 `codegraph-go`，用 `-workdir` 指向项目目录或上层多仓工作区目录：
 
 ```json
 {
@@ -106,126 +104,86 @@ if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 m
 }
 ```
 
-**Codex** —— 写入 `~/.codex/config.toml`：
+如果使用 **PiG** 或 **Pi** 编程代理，PiG 可直接加载 [`pi-extensions`](https://github.com/dorokuma/pi-extensions) 中的原生模块 `go/codegraph-go`；Node 环境下的 Pi 可运行 [`integrations/pi/install.sh`](integrations/pi/install.sh) 安装客户端脚本（可通过 `PI_EXT_DEST` 自定义目标文件路径）。
 
-```toml
-[mcp_servers.codegraph]
-command = "codegraph-go"
-args = ["-workdir", "/path/to/your/project"]
-```
-
-> [!TIP]
-> 首次进入新仓库时，服务会自动创建 `.codegraph/codegraph.db` 并完成全量索引，在 Unix 上随后由共享 Daemon 保持增量同步（2 秒防抖 + SHA-256 门控）。无需任何配置。
-
-## 核心查询动作
-
-`codegraph` 是单一工具，`action` 参数路由到具体能力；`projectPath`（项目内任意绝对路径）自动定位最近的 `.codegraph/` 索引。
-
-| 动作 | 用途 |
-|------|------|
-| `explore` | **首选入口。** 符号集合或普通查询 → 一次返回定义与调用方/被调方（带预算控制）；默认摘要模式，`skipCode=false` 才带源码 |
-| `node` | 只传 `file` = 带行号源码 + 依赖方；传 `name` = 重载目标 + 解析轨迹；`includeCode=true` 返回代码体（受重载数/预算限制） |
-| `search` | 先查符号 FTS，再走 ripgrep 字面量；`regex=true` 用正则，`no_ignore=true` 扫忽略文件 |
-| `files` | 按 glob 列出文件——普通项目走 `rg --files`，home/broad 模式查索引文件表 |
-| `callers` / `callees` | 沿 SQLite 调用图走一跳；`file` 可钉住重载 |
-| `impact` | 多跳爆炸半径——改了这个符号会牵连什么 |
-| `status` | 索引健康：计数、待同步、重建状态 |
-| `affected` | 给一组改动的 `files`，查出受影响的测试 |
-| `communities` | 代码库的模块级社区结构 |
-| `store_fact` / `search_facts` | 把跨会话笔记绑定到符号上存取——重建索引不丢 |
-
-## 进阶配置与架构详情
-
-<a id="supported-languages"></a>
-<details>
-<summary><b>支持的语言、框架与跨语言桥接</b></summary>
-
-**语言（24 种）**
-
-- **Tree-sitter AST（15 种）：** Go、TypeScript、JavaScript、Python、C、C++、Java、Kotlin、Rust、Ruby、PHP、C#、Scala、Swift、Lua——带 `qualified_name`、`signature`、`is_exported`、`visibility`、`return_type`
-- **SFC 解析（3 种）：** Vue、Svelte、Astro——文件组件 + 多 script/frontmatter + 开标签模板引用
-- **正则兜底（6 种）：** Dart、Luau、R、Objective-C、Liquid、Pascal——同时也是 tree-sitter 解析失败时的自动回退
-
-**Web 框架路由（19 个）**
-
-Gin · chi · gorilla/mux · GoFrame · Express · NestJS · React Router · Flask · FastAPI · Django · Laravel · Rails · Spring · ASP.NET · Axum · actix · Rocket · Vapor · Play
-
-检测到的路由存为 `route` 节点，命名为 `METHOD /path`，并挂到对应 handler。
-
-**跨语言桥接（7 种）**
-
-CGo（Go↔C）· Python ctypes · Python cffi · Python Cython · React Native/TurboModules · Expo · Swift↔Objective-C——另合成回调、EventEmitter、React render props、JSX 子组件、C 函数指针与 GoFrame 路由等动态分发边。
-
-</details>
-
-<details>
-<summary><b>配置与目录排除规则</b></summary>
-
-可选 YAML 配置——`-config` 参数 &gt; `$CODEGRAPH_CONFIG` &gt; `./codegraph-config.yaml` &gt; `~/.config/codegraph/config.yaml`：
-
-```yaml
-workdirs: [/path/to/project]   # workdir 校验的授权根
-exclude_dirs:                  # 索引与监听时额外跳过的目录
-  - "*-backup*"                #   裸名或对目录 basename 的 glob
-  - experiments/scratch        #   相对 workdir 的斜杠路径
-  - "./ref"                    #   锚定：只排 <workdir>/ref，不含更深层
-nice: 10                       # 进程 nice 值，夹取到 [0,19]
-max_procs: 4                   # GOMAXPROCS 上限；显式 $GOMAXPROCS 优先
-index_workers: 3               # 并行抽取 worker 数
-                               # ($CODEGRAPH_INDEX_WORKERS > 此项 > min(8, cores-1))
-cpu_quota_percent: 150         # 在 systemd CPUQuota 下运行 daemon（0 = 关）
-```
-
-环境变量覆盖：`CODEGRAPH_EXCLUDE_DIRS`、`CODEGRAPH_NICE`、`CODEGRAPH_MAX_PROCS`、`CODEGRAPH_CPU_QUOTA_PERCENT`、`CODEGRAPH_NO_DAEMON=1`（内嵌模式）、`CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS`（默认 300 秒）。
-
-**排除规则的人话解释：**
-
-- 不带 `/` 的规则匹配目录 *basename*（如 `vendor`、`*-backup*`）。
-- 带 `/` 的规则相对 workdir；`./` 前缀表示只锚定根目录。
-- 索引器使用内置跳过表（依赖缓存、构建产物、`.wt` worktree 容器），**不读** `.gitignore`；ripgrep 系工具则遵守 ignore 文件，除非传 `no_ignore=true`。
-- 索引器与 `rg` 共用同一份跳过表，每条规则在 Go `filepath.Match` 与 ripgrep glob 引擎间做翻译——跨 `/` 的否定类、倒置区间、畸形模式等边角都会被规范化，一条坏规则永远不会让搜索崩掉。
-- 升级本机 `ripgrep` 后，用 `go test -p 2 ./internal/extraction ./internal/server -run TestRgExcludeArgsWeirdRulesAgreeWithWalker` 复验翻译一致性。
-
-**Daemon socket 鉴权：** daemon 的 Unix socket 恒为 `chmod 0600`；如需第二道防线，在 daemon 与客户端同时设置 `CODEGRAPH_MCP_TOKEN`（常数时间比较，不落日志），不设置即关闭。
-
-</details>
-
-<details>
-<summary><b>目录结构与本地开发</b></summary>
+### 命令行参数与环境变量
 
 ```text
-codegraph-go/
-├── cmd/codegraph-go/        # 仅入口——不堆业务逻辑
-├── internal/
-│   ├── extraction/          # Tree-sitter + 正则抽取、SFC、框架路由、
-│   │                        # 跨语言桥、索引写入/编排、索引器跳过规则
-│   │                        # 与排除 glob 翻译
-│   ├── resolution/          # 暂存引用 → 边；路径别名、go.mod、
-│   │                        # workspace（pnpm/package/Cargo）
-│   ├── db/                  # SQLite schema、查询、迁移、WAL
-│   ├── daemon/              # 共享 daemon：spawn、锁、Unix socket 代理、
-│   │                        # systemd-run CPU 配额、孤儿 worktree 自动退出
-│   ├── server/              # MCP 服务 + 单工具 action 路由；
-│   │                        # ripgrep 集成 + rg 侧排除规则翻译
-│   ├── tools/               # explore / node / graph / affected / communities
-│   ├── sync/                # 2 秒防抖文件监听
-│   ├── config/              # YAML 配置发现与校验
-│   ├── cgdir/               # .codegraph/ 根定位
-│   └── safelog/             # 带脱敏的日志
-├── integrations/pi/         # Pi 专用适配层（通用 stdio 服务保持通用）
-└── testdata/parity/         # 跨语言对齐 fixture
+codegraph-go init [root]                      初始化 <root>/.codegraph/codegraph.db 并退出
+codegraph-go [-workdir <dir>] [-config <yml>] 启动 MCP stdio 服务（Linux/macOS 默认连接共享守护进程，Windows 为直连模式）
+             [-no-sync] [-warm-daemon]        （-warm-daemon 适用于 Linux/macOS，预热后台守护进程后退出）
 ```
 
-**门禁：** `make check` 是唯一入口——`gofmt -l`、`go vet`、`go test -race`、`go build`、`staticcheck`。详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+配置文件读取顺序：`-config <path>` > `$CODEGRAPH_CONFIG` > `./codegraph-config.yaml` > `~/.config/codegraph/config.yaml`。
 
-**启动参数：** `-workdir`（默认 `.`）、`-config`、`-no-sync`、`-warm-daemon`（经正常客户端路径预热 daemon 后退出）。
+```yaml
+# ~/.config/codegraph/config.yaml
+workdirs:
+  - ~/projects
+exclude_dirs:
+  - vendor
+  - "*.generated"
+index_workers: 4
+nice: 10
+```
 
-抽取逻辑升级会抬高索引 schema 版本；daemon 升级后首次启动检测到版本不一致会自动全量重建——重建期间 `status` 会报告 pending 状态。
+`config.yaml` 中的 `workdirs` 同时作为允许索引的根目录白名单。未配置 YAML 时默认仅允许 `$HOME` 下的目录；若要索引 `$HOME` 以外的路径，需先将其加入 `workdirs`。
 
-</details>
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `CODEGRAPH_CONFIG` | 未设置 | 未传 `-config` 时使用的 YAML 配置文件路径 |
+| `CODEGRAPH_EXCLUDE_DIRS` | 未设置 | 逗号分隔的额外排除目录名、通配符或相对路径（追加在 YAML `exclude_dirs` 之后） |
+| `CODEGRAPH_NO_DAEMON` | `0` | Linux 与 macOS 下设为 `1` 时跳过共享守护进程，以单进程直连模式运行（Windows 自动以直连模式运行） |
+| `CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS` | `300000` | 守护进程无活跃连接后的自动退出等待毫秒数（`0` 为不自动退出） |
+| `CODEGRAPH_INDEX_WORKERS` | `min(8, NumCPU-1)` | 并发建立索引的工作协程数 |
+| `CODEGRAPH_MCP_TOKEN` | 未设置 | 可选的本地代理与守护进程连接校验令牌 |
+| `CODEGRAPH_LOG_LEVEL` | `info` | 日志输出级别（`debug`、`info`、`warn`、`error`） |
+| `DISPATCH_ROLE` / `DISPATCH_READONLY` | 未设置 / `0` | 当 `DISPATCH_READONLY=1`、显式设为非 `worker` 角色，或受管子代理终端未获父进程授予 `worker` 角色时拒绝 `store_fact` 写入（Linux 检查对端进程链，macOS/Windows 仅检查服务进程自身环境变量） |
 
-## 致谢与协议
+## 查询动作速查
 
-基于 [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph) —— 本 Go 移植将其 8 个 MCP 工具统一到单一 `codegraph(action=…)` 路由之后，并新增 `affected` 扩展、共享 daemon 与事实存储。
+所有查询都通过调用 `codegraph` 工具并指定 `action` 完成（可传 `projectPath` 定位子项目根目录，支持按目录过滤的动作可传 `path` 限定子目录范围）：
 
-MIT License.
+| `action` | 常用参数 | 用途 |
+| --- | --- | --- |
+| `explore` | `query`, `path`, `max`, `skipCode` | `query` 为空时返回项目结构概览；传入关键词时返回相关核心定义与调用脉络 |
+| `search` | `pattern`（必填）, `regex`, `ignore_case`, `glob`, `path` | 默认按原文查找代码文本，`regex=true` 时按正则表达式搜索 |
+| `files` | `pattern` / `glob`, `path`, `max` | 按通配符列出工作区文件（宽目录模式下仅列已索引源码文件） |
+| `node` | `name`, `file`, `line`, `includeCode`, `offset`, `limit` | 查看指定符号的定义与上下游调用摘要，或按行号读取文件内容 |
+| `callers` | `name`（必填）, `file`, `path`, `glob`, `max` | 查找直接调用 `name` 的上游函数和调用位置 |
+| `callees` | `name`（必填）, `file`, `path`, `glob`, `max` | 查找 `name` 直接调用的下游函数与方法 |
+| `impact` | `name`（必填）, `file`, `depth`（最大 `5`）, `path` | 逐层向上追踪多级调用方，评估修改某个函数的影响范围 |
+| `affected` | `files`（必填）, `depth`（默认 `5`，最大 `10`）, `filter` | 根据已修改文件反查受影响的关联测试文件 |
+| `communities` | `max`, `minSize`, `projectPath` | 在全项目调用图上按关联紧密程度对符号分组，帮助梳理模块边界 |
+| `status` | `path`, `projectPath` | 查看已索引文件/符号/调用边统计、后台重索引队列状态，或检查指定路径是否已入库 |
+| `store_fact` | `targetFile`（必填）, `content`（必填）, `targetSymbol`, `supersedes` | 保存绑定到文件或函数的跨会话工程备注（受写入权限保护） |
+| `search_facts` | `query`, `targetFile`, `targetSymbol`, `status` | 按关键词、文件名或函数名检索已保存的工程备注 |
+
+```json
+{"action": "explore", "query": "authentication middleware"}
+{"action": "impact", "name": "ResolveAll", "file": "resolver.go", "depth": 3}
+{"action": "affected", "files": ["internal/server/tools.go"]}
+```
+
+## 支持的语言与框架
+
+- **Tree-sitter 语法树解析（15 种语言）**：Go (`.go`)、TypeScript (`.ts`, `.tsx`)、JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`)、Python (`.py`)、Rust (`.rs`)、C (`.c`, `.h`)、C++ (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hxx`)、Java (`.java`)、Kotlin (`.kt`, `.kts`)、C# (`.cs`)、Scala (`.scala`)、Swift (`.swift`)、Ruby (`.rb`)、PHP (`.php`)、Lua (`.lua`)。
+- **单文件组件与结构化解析（9 种语言）**：Vue (`.vue`)、Svelte (`.svelte`)、Astro (`.astro`)、Objective-C (`.m`, `.mm`)、Dart (`.dart`)、Luau (`.luau`)、R (`.r`, `.R`)、Liquid (`.liquid`)、Pascal (`.pas`, `.dpr`, `.dpk`, `.lpr`)。
+- **Web 与路由框架识别（19 个框架）**：
+  - **Go**：Gin、chi、gorilla/mux、GoFrame
+  - **JS / TS**：Express、NestJS、React Router
+  - **Python**：Flask、FastAPI、Django
+  - **Rust**：Axum、Actix Web、Rocket
+  - **其他语言**：Laravel（PHP）、Ruby on Rails（Ruby）、Spring（Java）、ASP.NET（C#）、Vapor（Swift）、Play Framework（Scala）
+- **跨语言调用与工作区路径解析**：支持解析 Go `go.mod` 包路径、Rust Cargo 工作区、TypeScript `tsconfig.json` 路径别名，以及 Go CGO、Python C 扩展、React Native / Expo 原生模块与 Swift / Objective-C `@objc` 桥接。
+
+## 开发与检查
+
+通过根目录 [`Makefile`](Makefile) 运行完整的格式检查、静态分析、竞态测试与编译验证：
+
+```bash
+go install honnef.co/go/tools/cmd/staticcheck@2026.1
+make check
+```
+
+版本变更记录见 [CHANGELOG.md](CHANGELOG.md)，开源许可条款见 [LICENSE](LICENSE)。

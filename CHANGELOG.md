@@ -5,9 +5,36 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Added
+- Windows amd64 now runs the native stdio server in direct mode, with a per-index Windows file lock. Published releases include the executable and its SHA-256 checksum.
+
+### Changed
 - Windows uses slash-separated index paths for status, files and affected results. Directory exclusion globs preserve escapes across platforms, and cancelled ripgrep searches report cancellation.
 
-- Windows amd64 now runs the native stdio server in direct mode, with a per-index Windows file lock. Published releases include the executable and its SHA-256 checksum.
+## [0.9.19] - 2026-12-10
+
+### Changed
+- **非 root 用户安全启用 `systemd-run --user --scope` 硬 CPU 配额（`internal/daemon/spawn.go`）**：解除 `systemdRunArgsFor` 仅限 `euid == 0` 的限制；当 `euid > 0` 时，由 `resolveUserSystemdRuntimeDir` 严格校验候选运行时目录（优先要求绝对路径 `$XDG_RUNTIME_DIR`，为空时回退 `/run/user/<euid>`）为归属当前 `euid` 且权限无组/其他位（`mode & 0077 == 0`）的真实目录、`systemd/private` 为真实 `AF_UNIX` 套接字（`os.ModeSocket`）、当前进程处于 `0::/user.slice/user-<euid>.slice/` 且 `user@<euid>.service/cgroup.controllers` 已获委派 `cpu` 控制器后，自动通过 `systemd-run --user --quiet --no-ask-password --scope -p CPUQuota=<N>%` 拉起守护进程，并向该 `systemd-run --user` 子进程显式注入已校验的 `XDG_RUNTIME_DIR`（普通非配额直连分支不改写环境变量）；任一前置条件不满足或瞬态 scope 启动失败时零开销直接拉起守护进程。
+- Display / daemon wire version **0.9.19**（同步更新双语 `README` 发布版本引用）。
+
+## [0.9.18] - 2026-12-08
+
+### Changed
+- **守护进程与直连模式写鉴权角色环境变量切换至 `DISPATCH_ROLE` / `DISPATCH_READONLY`**：对齐上游 `dispatch-agent` 与 `agy` 现行角色协议，将 Linux 进程祖先链写鉴权（`internal/daemon/writeauth_linux.go`）与跨平台自身环境回退判定（`internal/daemon/writeauth_selfenv.go`）的角色及只读环境变量统一切换为 `DISPATCH_ROLE` 与 `DISPATCH_READONLY`，同步更新对应单测与 `.gitignore` 清理规则。
+- Display / daemon wire version **0.9.18**。
+
+## [0.9.17] - 2026-12-08
+
+### Changed
+- **图调用链与影响面按层批量轻列查询提速**：`impact`、`callers`、`callees`、`explore` 调用边摘要查询跳过 `nodes.body` SQLite 溢出页与大文本反序列化，`impact` 改为按 BFS 层分块批量查询；4k 节点大图基准提速 ~7.6x–11.4x，内存分配降低 83%–97%。
+- **`communities` 单遍社区统计与 `node` 符号摘要轻列限长提速**：新增带 `ctx` 取消传播的预 `body` 社区窄列快照，并以单遍边对聚合取代按社区重复扫边；`node` 无代码模式跳过 `body` 列且上下游调用摘要下推 `LIMIT 6` 轻列查询。4k 节点基准下 `node` 摘要提速 ~41.5x、内存分配降低 99.4%，`communities` 提速 ~1.45x。
+- **架构契约守卫与文档精简**：新增单一 `codegraph` MCP 工具契约、纯 Go SQLite 依赖、`cmd/` 分层与 CGO 策略静态架构守卫测试，并将仓库文档精简为最小 `AGENTS.md`。
+- Display / daemon wire version **0.9.17**。
+
+### Fixed
+- **消除 `safelog` 正常退出 2 秒自死锁与关闭排空空转隐患**：修复 `safelog.(*nonBlockWriter).Close()` 在关闭通道前等待排空导致的 2 秒自死锁，以及短超时残留 `flushCh` 在已关闭通道上的无限零值读取问题，消除 CLI 正常退出（`init`、stdio proxy、direct 模式及守护进程优雅停机）的固定 2 秒等待。
+- **守护进程启停与代理流关闭并发竞态修复**：同步守护进程并发 `Stop`、`acceptLoop`、`watchRootLiveness` 与 `RunProxy` 标准流关闭时序，消除 `-race` 并发数据竞争。
+- **移除长静默 MCP 会话空闲读超时误断并收紧入站握手帧定界**：移除会话期 30 分钟空闲读超时以避免长静默合法客户端被误断开；保留单次写操作进度超时与原子会话上限（`maxSessions=64`），并将客户端入站握手收紧为严格以 `\n` 定界的完整首行帧读取，未发完整首行的静默或残片连接在登记前直接断开。
 
 ## [0.9.16] - 2026-11-24
 

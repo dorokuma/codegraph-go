@@ -59,7 +59,7 @@ func ToolCallersGraph(ctx context.Context, database *db.DB, workdir string, args
 
 	seen := map[string]bool{}
 	for _, def := range defs {
-		callers, err := database.GetCallersWithKindContext(ctx, def.ID)
+		callers, err := database.GetCallersLightContext(ctx, def.ID)
 		if err != nil {
 			return "", false, err
 		}
@@ -109,7 +109,7 @@ func ToolCalleesGraph(ctx context.Context, database *db.DB, workdir string, args
 	seen := map[string]bool{}
 
 	for _, def := range defs {
-		callees, err := database.GetCalleesWithKindContext(ctx, def.ID)
+		callees, err := database.GetCalleesLightContext(ctx, def.ID)
 		if err != nil {
 			return "", false, err
 		}
@@ -167,44 +167,34 @@ func ToolImpactGraph(ctx context.Context, database *db.DB, workdir string, args 
 		depth int
 	}
 	fileHits := map[string]*hit{}
-	visited := map[int64]bool{}
-	queue := make([]struct {
-		id int64
-		d  int
-	}, 0, len(defs))
+	visited := make(map[int64]bool, len(defs))
+	frontier := make([]int64, 0, len(defs))
 	for _, d := range defs {
-		queue = append(queue, struct {
-			id int64
-			d  int
-		}{d.ID, 0})
+		frontier = append(frontier, d.ID)
 		visited[d.ID] = true
 	}
 
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if cur.d >= depth {
-			continue
-		}
-		callers, err := database.GetCallersWithKindContext(ctx, cur.id)
+	for curDepth := 0; curDepth < depth && len(frontier) > 0; curDepth++ {
+		batch, err := database.GetCallersBatchLightContext(ctx, frontier)
 		if err != nil {
 			return "", false, err
 		}
-		for _, c := range callers {
-			h := fileHits[c.File]
-			if h == nil {
-				h = &hit{file: c.File, depth: cur.d + 1}
-				fileHits[c.File] = h
-			}
-			h.count++
-			if !visited[c.ID] {
-				visited[c.ID] = true
-				queue = append(queue, struct {
-					id int64
-					d  int
-				}{c.ID, cur.d + 1})
+		var nextFrontier []int64
+		for _, targetID := range frontier {
+			for _, c := range batch[targetID] {
+				h := fileHits[c.File]
+				if h == nil {
+					h = &hit{file: c.File, depth: curDepth + 1}
+					fileHits[c.File] = h
+				}
+				h.count++
+				if !visited[c.ID] {
+					visited[c.ID] = true
+					nextFrontier = append(nextFrontier, c.ID)
+				}
 			}
 		}
+		frontier = nextFrontier
 	}
 
 	if len(fileHits) == 0 {
@@ -553,7 +543,7 @@ func exploreQuery(ctx context.Context, database *db.DB, workdir, root, query str
 			var nb strings.Builder
 			fmt.Fprintf(&nb, "\n### %s (%s) L%d\n", n.Name, n.Kind, n.Line)
 
-			if callers, err := database.GetCallersWithKindContext(ctx, n.ID); err == nil {
+			if callers, err := database.GetCallersLightContext(ctx, n.ID); err == nil {
 				if len(callers) > 0 {
 					nb.WriteString("Callers: ")
 					parts := make([]string, 0, min(maxEdges, len(callers)))
@@ -576,7 +566,7 @@ func exploreQuery(ctx context.Context, database *db.DB, workdir, root, query str
 			} else {
 				nb.WriteString("(callers fetch failed)\n")
 			}
-			if callees, err := database.GetCalleesWithKindContext(ctx, n.ID); err == nil {
+			if callees, err := database.GetCalleesLightContext(ctx, n.ID); err == nil {
 				if len(callees) > 0 {
 					nb.WriteString("Calls: ")
 					parts := make([]string, 0, min(maxEdges, len(callees)))

@@ -179,7 +179,7 @@ else
 fi
 
 echo "=== 同步 Pi 扩展 ==="
-# Pi 扩展（integrations/pi/codegraph-go.ts）此前只靠 README 手工 install，
+# Pi 扩展（integrations/pi/codegraph-go.ts）此前只靠手工 install，
 # deploy.sh 只换二进制，部署副本落后仓库一个提交的事故就是这么来的（旧版
 # 缺 wantsKeepCode 逃生口，把 action=node / includeCode=true 的源码正文二
 # 次剥掉）。同步收进独立小脚本，与二进制/daemon 流程解耦，也可单独执行：
@@ -544,9 +544,9 @@ echo "=== 提交 ==="
 # surprise-commit the working tree. Default: report that changes are
 # uncommitted and let the operator commit/push explicitly.
 if [ "${DEPLOY_COMMIT:-0}" = "1" ]; then
-  # Release commits also touch CHANGELOG.md / README.md — include them so
+  # Release commits also touch CHANGELOG.md — include it so
   # DEPLOY_COMMIT does not produce an incomplete version commit.
-  git add deploy.sh integrations/pi/install.sh integrations/pi/codegraph-go.ts internal/daemon/paths.go CHANGELOG.md README.md
+  git add deploy.sh integrations/pi/install.sh integrations/pi/codegraph-go.ts internal/daemon/paths.go CHANGELOG.md
   if git diff --cached --quiet; then
     echo "无改动，跳过提交"
   else

@@ -30,11 +30,12 @@ type NodeResult struct {
 }
 
 const (
-	nodeBodyBudget   = 12000
-	nodeHardCap      = 16
-	nodeTrailCap     = 12
-	nodeFileCharBudg = 38000
-	nodeFileLineDef  = 2000
+	nodeBodyBudget      = 12000
+	nodeHardCap         = 16
+	nodeTrailCap        = 12
+	nodeTrailDisplayCap = 6
+	nodeFileCharBudg    = 38000
+	nodeFileLineDef     = 2000
 )
 
 // ToolNode returns detailed information about a symbol or file.
@@ -69,7 +70,7 @@ func ToolNodeIn(ctx context.Context, database *db.DB, workdir string, args NodeA
 		includeCode = *args.IncludeCode
 	}
 
-	nodes, err := findSymbolMatches(ctx, database, workdir, name, fileHint, args.Line)
+	nodes, err := findSymbolMatches(ctx, database, workdir, name, fileHint, args.Line, includeCode)
 	if err != nil {
 		return nil, err
 	}
@@ -115,8 +116,16 @@ func ToolNodeIn(ctx context.Context, database *db.DB, workdir string, args NodeA
 	}, nil
 }
 
-func findSymbolMatches(ctx context.Context, database *db.DB, workdir, name, fileHint string, lineHint int) ([]db.Node, error) {
-	nodes, err := database.GetNodeByNameContext(ctx, name)
+func findSymbolMatches(ctx context.Context, database *db.DB, workdir, name, fileHint string, lineHint int, includeCode bool) ([]db.Node, error) {
+	var (
+		nodes []db.Node
+		err   error
+	)
+	if includeCode {
+		nodes, err = database.GetNodeByNameContext(ctx, name)
+	} else {
+		nodes, err = database.GetNodeByNamePreBodyContext(ctx, name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -190,17 +199,17 @@ func renderNodeSection(ctx context.Context, database *db.DB, workdir string, nod
 	}
 
 	// 精简 trail：只显示名称和位置，不显示额外格式
-	callers, callerErr := database.GetCallersWithKindContext(ctx, node.ID)
-	callees, calleeErr := database.GetCalleesWithKindContext(ctx, node.ID)
+	callers, callerErr := database.GetCallersLightLimitedContext(ctx, node.ID, nodeTrailDisplayCap)
+	callees, calleeErr := database.GetCalleesLightLimitedContext(ctx, node.ID, nodeTrailDisplayCap)
 	if callerErr != nil || calleeErr != nil {
 		fmt.Fprintf(&b, "(error fetching callers/callees for %s)\n", node.Name)
 	}
 	if len(callers) > 0 || len(callees) > 0 {
 		b.WriteString("\n")
 		if len(callees) > 0 {
-			parts := make([]string, 0, min(len(callees), 6))
+			parts := make([]string, 0, min(len(callees), nodeTrailDisplayCap))
 			for i, c := range callees {
-				if i >= 6 {
+				if i >= nodeTrailDisplayCap {
 					break
 				}
 				parts = append(parts, fmt.Sprintf("%s:%d", c.Name, c.Line))
@@ -208,9 +217,9 @@ func renderNodeSection(ctx context.Context, database *db.DB, workdir string, nod
 			fmt.Fprintf(&b, "Calls: %s\n", strings.Join(parts, ", "))
 		}
 		if len(callers) > 0 {
-			parts := make([]string, 0, min(len(callers), 6))
+			parts := make([]string, 0, min(len(callers), nodeTrailDisplayCap))
 			for i, c := range callers {
-				if i >= 6 {
+				if i >= nodeTrailDisplayCap {
 					break
 				}
 				parts = append(parts, fmt.Sprintf("%s:%d", c.Name, c.Line))

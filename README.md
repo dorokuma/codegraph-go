@@ -8,69 +8,65 @@
 
 # codegraph-go
 
-**Give your AI coding agent a real call graph instead of blind `grep` — local Go MCP server indexing 24 languages &amp; 19 web frameworks in SQLite with instant impact analysis.**
+**Local syntax and call-graph MCP server that helps AI coding tools find definitions, trace call chains, and check edit impact across 24 languages.**
 
+[![Release v0.9.19](https://img.shields.io/badge/Release-v0.9.19-6366f1?style=flat-square&labelColor=18181b)](https://github.com/dorokuma/codegraph-go/releases/tag/v0.9.19)
 [![Go 1.25+](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&labelColor=18181b&logo=go)](https://go.dev)
-[![24 Languages](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#supported-languages)
-[![19 Frameworks](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#supported-languages)
-[![MCP Server](https://img.shields.io/badge/MCP-Server-f59e0b?style=flat-square&labelColor=18181b)](https://modelcontextprotocol.io)
+[![24 Languages](https://img.shields.io/badge/Languages-24-818cf8?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
+[![19 Frameworks](https://img.shields.io/badge/Frameworks-19-34d399?style=flat-square&labelColor=18181b)](#supported-languages-and-frameworks)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e?style=flat-square&labelColor=18181b)](LICENSE)
 
-[Quick Start](#quick-start) · [Highlights](#highlights) · [Actions](#available-actions) · [Architecture](#architecture)
+[Features](#features) · [Installation](#installation) · [Configuration](#configuration) · [Query Actions](#query-actions) · [Languages & Frameworks](#supported-languages-and-frameworks) · [Development](#development)
 
 **English** · [简体中文](README.zh-CN.md)
 
 </div>
 
-## Architecture
+`codegraph-go` indexes symbols, imports, web routes, and cross-file call relationships into a local `.codegraph/codegraph.db` SQLite file. It exposes all 12 search and graph queries through one MCP tool, `codegraph(action=...)`, keeping tool definitions small in the model context window.
 
-```mermaid
-flowchart LR
-    A["Source Repo<br/>24 languages"] --> B["Shared Go Daemon<br/>2s debounce · SHA-256"]
-    B --> C[".codegraph/codegraph.db<br/>SQLite"]
-    C --> D["Single MCP tool<br/>codegraph(action=…)"]
-    D --> E["AI Agent<br/>callers · impact · affected"]
-```
+## Features
 
-**One call vs. ten greps.** Ask the agent *"who calls `ResolveAll` and what breaks if I change it?"*
+- **Fast structural navigation**: Jump to symbol definitions, list direct callers and callees, inspect multi-hop edit impact, or trace changed files to affected test files.
+- **24 languages and 19 web frameworks**: Combines Tree-sitter AST parsing with single-file component extractors and HTTP/UI route detection, linking route paths directly to handler functions.
+- **Shared workspace daemon (Linux & macOS)**: Multiple agent sessions targeting the same directory automatically connect to one background Unix-socket daemon (up to 64 concurrent sessions), avoiding duplicate indexing and SQLite lock contention. Windows runs in single-process direct mode automatically.
+- **Live incremental updates**: Watches the workspace for file edits, skips unchanged files by content hash, and shuts down automatically after 5 minutes of idle time.
+- **Read-only subagent protection**: Every session can run all 11 read and graph-analysis actions. On Linux, cross-session peer-process inspection blocks `store_fact` writes whenever `DISPATCH_READONLY=1`, the role is explicitly set to a non-`worker` value, or a managed subagent terminal was not granted the `worker` role by its parent; macOS and Windows check only the server process's own environment variables.
 
-```text
-# ❌ Before: grep -rn "ResolveAll" → 30 hits → open 5 files → still guessing
+## Installation
 
-# ✅ After: one tool call
-codegraph(action="explore", query="ResolveAllContext", skipCode=false)
-→ definition + signature + source
-→ callers:  orchestrator.IndexAll, orchestrator.IndexAllWithProgress
-→ callees:  resolver.resolveOneContext → matcher.MatchName
+### Precompiled Binaries
 
-# Follow-up for blast radius
-codegraph(action="impact", name="ResolveAllContext")
-→ affected files ranked by reference count (2-hop BFS)
-```
-
-## Highlights
-
-| | |
-|---|---|
-| 🕸️ **A real call graph, not blind `grep`** | `explore` / `callers` / `callees` / `impact` / `affected` / `communities` resolve upstream and downstream context in a single call |
-| 🧰 **One tool, one schema** | 10+ graph, search and note capabilities routed through a single `codegraph(action=…)` tool — fewer schema tokens in every prompt |
-| 🌐 **24 languages · 19 frameworks · 7 bridges** | Tree-sitter AST for 15 languages, Vue/Svelte/Astro SFC parsing, 6 regex fallbacks — plus cross-language edges through CGo, Python ctypes, React Native, Swift↔Objective-C and more |
-| 🔄 **Unix shared daemon, 2-second sync** | One process per project owns `.codegraph/codegraph.db`; thin stdio proxies attach over a Unix socket, SHA-256 content hashing skips unchanged files, and a daemon whose worktree was deleted exits on its own |
-| 🧠 **Cross-session memory for AI** | `store_fact` / `search_facts` pin findings, decisions and constraints to real symbols — facts survive full index rebuilds |
-| 📦 **Single binary, zero services** | Embedded pure-Go SQLite — no external database, no daemon you have to babysit, works offline |
-
-## Quick Start
-
-### 1. Build
+Download the binary for your platform from [GitHub Releases](https://github.com/dorokuma/codegraph-go/releases) and verify its checksum:
 
 ```bash
-# Prerequisites: Go 1.25+, a C toolchain (tree-sitter needs CGO),
-# and ripgrep (`rg`) on PATH
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64
+curl -fsSLO https://github.com/dorokuma/codegraph-go/releases/download/v0.9.19/codegraph-go-v0.9.19-linux-amd64.sha256
+sha256sum -c codegraph-go-v0.9.19-linux-amd64.sha256
+
+mkdir -p ~/.local/bin
+install -m 0755 codegraph-go-v0.9.19-linux-amd64 ~/.local/bin/codegraph-go
+```
+
+[`ripgrep`](https://github.com/BurntSushi/ripgrep) (`rg`) is a required runtime dependency for `search`, `files`, and text-based call-chain fallback queries, and must be available in `PATH`.
+
+### Build from Source
+
+Building from source requires **Go 1.25+** and a **C/C++ compiler** (`gcc` or `clang` on Linux, Xcode Command Line Tools on macOS, or MinGW-w64 `gcc` on Windows) for Tree-sitter (`CGO_ENABLED=1`):
+
+```bash
+# Linux and macOS
 git clone https://github.com/dorokuma/codegraph-go.git
 cd codegraph-go
-CGO_ENABLED=1 go build -o codegraph-go ./cmd/codegraph-go
+mkdir -p ~/.local/bin
+CGO_ENABLED=1 go build -o ~/.local/bin/codegraph-go ./cmd/codegraph-go
+```
 
-# Put it on PATH
-cp codegraph-go ~/.local/bin/codegraph-go
+```powershell
+# Windows (PowerShell with MinGW-w64 gcc in PATH)
+git clone https://github.com/dorokuma/codegraph-go.git
+Set-Location codegraph-go
+$env:CGO_ENABLED = "1"
+go build -o codegraph-go.exe .\cmd\codegraph-go
 ```
 
 ### Native Windows (amd64)
@@ -91,9 +87,11 @@ Install ripgrep separately and confirm `rg --version` works on the MCP client’
 
 The `Windows native` workflow stores the pair in the `windows-amd64` Actions artifact for review. Publishing a GitHub Release (`release.published`) from a tag containing the workflow triggers the Windows and Linux checks. After both pass, the workflow verifies the checksum and attaches the pair to that release at the paths above. A branch push, PR, manual run or tag push alone does not attach release assets.
 
-### 2. Connect to your MCP client
+## Configuration
 
-**Claude Code / Cursor** — add to `.mcp.json` (project) or the client's MCP config:
+### Standard MCP Clients (Claude Code, Cursor, Gemini CLI, Zed)
+
+Add `codegraph-go` as a stdio MCP server pointing to your repository or multi-repo parent directory:
 
 ```json
 {
@@ -106,126 +104,86 @@ The `Windows native` workflow stores the pair in the `windows-amd64` Actions art
 }
 ```
 
-**Codex** — add to `~/.codex/config.toml`:
+For **PiG** and **Pi** agents, use the native Go extension (`go/codegraph-go`) from [`pi-extensions`](https://github.com/dorokuma/pi-extensions), or run [`integrations/pi/install.sh`](integrations/pi/install.sh) for TypeScript Pi setups (set `PI_EXT_DEST` to customize the target extension file path).
 
-```toml
-[mcp_servers.codegraph]
-command = "codegraph-go"
-args = ["-workdir", "/path/to/your/project"]
-```
-
-> [!TIP]
-> On first contact with a new repo the server creates `.codegraph/codegraph.db`, indexes the project, and on Unix a shared daemon keeps it incrementally in sync (2s debounce, SHA-256 gated). Nothing to configure.
-
-## Available Actions
-
-`codegraph` is a single tool; `action` routes to the capability. `projectPath` (any absolute path inside a project) selects the nearest `.codegraph/` index.
-
-| Action | What it does |
-|--------|--------------|
-| `explore` | **Start here.** Symbol bag or plain query → definition + callers & callees in one budgeted reply; summary mode by default, `skipCode=false` adds source |
-| `node` | `file` alone = numbered source + dependents; `name` = overload targets + resolution trail; `includeCode=true` returns bodies (bounded by overload count/budget) |
-| `search` | Symbol FTS first, ripgrep literals after; `regex=true` for patterns, `no_ignore=true` to sweep ignored files |
-| `files` | List files by glob — `rg --files` in normal projects, the indexed file list in home/broad mode |
-| `callers` / `callees` | Walk the SQLite call graph one hop out; optional `file` pins overloads |
-| `impact` | Multi-hop blast radius of a symbol — what breaks if it changes |
-| `status` | Index health: counts, pending sync, rebuild state |
-| `affected` | Tests impacted by a list of changed `files` |
-| `communities` | Module-level community structure of the codebase |
-| `store_fact` / `search_facts` | Attach / recall cross-session notes bound to symbols — survives index rebuilds |
-
-## More Details
-
-<a id="supported-languages"></a>
-<details>
-<summary><b>Supported Languages, Frameworks &amp; Bridges</b></summary>
-
-**Languages (24)**
-
-- **Tree-sitter AST (15):** Go, TypeScript, JavaScript, Python, C, C++, Java, Kotlin, Rust, Ruby, PHP, C#, Scala, Swift, Lua — with `qualified_name`, `signature`, `is_exported`, `visibility`, `return_type`
-- **SFC parsers (3):** Vue, Svelte, Astro — file component + multi-script/frontmatter + opening-tag template refs
-- **Regex fallback (6):** Dart, Luau, R, Objective-C, Liquid, Pascal — also the automatic fallback whenever tree-sitter fails on a file
-
-**Web framework routes (19)**
-
-Gin · chi · gorilla/mux · GoFrame · Express · NestJS · React Router · Flask · FastAPI · Django · Laravel · Rails · Spring · ASP.NET · Axum · actix · Rocket · Vapor · Play
-
-Detected routes become `route` nodes named `METHOD /path`, linked to their handlers.
-
-**Cross-language bridges (7)**
-
-CGo (Go↔C) · Python ctypes · Python cffi · Python Cython · React Native/TurboModules · Expo · Swift↔Objective-C — plus synthesized edges for callbacks, EventEmitter, React render props, JSX children, C function pointers and GoFrame routes.
-
-</details>
-
-<details>
-<summary><b>Configuration &amp; Exclude Rules</b></summary>
-
-Optional YAML config — `-config` flag &gt; `$CODEGRAPH_CONFIG` &gt; `./codegraph-config.yaml` &gt; `~/.config/codegraph/config.yaml`:
-
-```yaml
-workdirs: [/path/to/project]   # authority roots for workdir validation
-exclude_dirs:                  # extra dirs skipped while indexing & watching
-  - "*-backup*"                #   bare name or glob on the dir basename
-  - experiments/scratch        #   workdir-relative slash path
-  - "./ref"                    #   anchored: only <workdir>/ref, not deeper
-nice: 10                       # process nice level, clamped to [0,19]
-max_procs: 4                   # GOMAXPROCS cap; explicit $GOMAXPROCS wins
-index_workers: 3               # parallel extract workers
-                               # ($CODEGRAPH_INDEX_WORKERS > this > min(8, cores-1))
-cpu_quota_percent: 150         # run daemon under systemd CPUQuota (0 = off)
-```
-
-Env overrides: `CODEGRAPH_EXCLUDE_DIRS`, `CODEGRAPH_NICE`, `CODEGRAPH_MAX_PROCS`, `CODEGRAPH_CPU_QUOTA_PERCENT`, `CODEGRAPH_NO_DAEMON=1` (embedded mode), `CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS` (default 300s).
-
-**Exclude semantics, in human terms:**
-
-- A rule without `/` matches directory *basenames* (`vendor`, `*-backup*`).
-- A rule with `/` is workdir-relative; a `./` prefix anchors it to the root only.
-- The indexer applies built-in skip rules (dependency caches, build outputs, the `.wt` worktree container) and does **not** read `.gitignore`; ripgrep-based tools do respect ignore files unless `no_ignore=true`.
-- The same skip lists feed both indexer and `rg`, and each rule is translated between Go's `filepath.Match` and ripgrep's glob engine — edge cases (negated classes spanning `/`, reversed ranges, malformed patterns) are normalized so a bad rule can never abort a search.
-- After upgrading `ripgrep`, re-verify the translation with `go test -p 2 ./internal/extraction ./internal/server -run TestRgExcludeArgsWeirdRulesAgreeWithWalker`.
-
-**Daemon socket auth:** the daemon's Unix socket is always `chmod 0600`. Optionally set `CODEGRAPH_MCP_TOKEN` on both daemon and clients for constant-time token checks; unset means off.
-
-</details>
-
-<details>
-<summary><b>Project Layout &amp; Local Development</b></summary>
+### CLI Usage and Settings
 
 ```text
-codegraph-go/
-├── cmd/codegraph-go/        # Entry point only — no business logic
-├── internal/
-│   ├── extraction/          # Tree-sitter + regex extractors, SFC, frameworks,
-│   │                        # bridges, index writer/orchestrator, indexer
-│   │                        # skip rules + exclude-glob translation
-│   ├── resolution/          # Parked refs → edges; path aliases, go.mod,
-│   │                        # workspaces (pnpm/package/Cargo)
-│   ├── db/                  # SQLite schema, queries, migration, WAL
-│   ├── daemon/              # Shared daemon: spawn, lock, Unix-socket proxy,
-│   │                        # systemd-run CPU quota, orphaned-worktree exit
-│   ├── server/              # MCP server + single-tool action router;
-│   │                        # ripgrep integration + rg-side exclude translation
-│   ├── tools/               # explore / node / graph / affected / communities
-│   ├── sync/                # File watcher with 2s debounce
-│   ├── config/              # YAML config discovery & validation
-│   ├── cgdir/               # .codegraph/ root discovery
-│   └── safelog/             # Redaction-aware logging
-├── integrations/pi/         # Pi-specific adapter (generic stdio server stays generic)
-└── testdata/parity/         # Cross-language parity fixtures
+codegraph-go init [root]                      Create <root>/.codegraph/codegraph.db and exit
+codegraph-go [-workdir <dir>] [-config <yml>] Start MCP stdio server (shared daemon on Linux/macOS; direct mode on Windows)
+             [-no-sync] [-warm-daemon]        (-warm-daemon pre-starts the background daemon on Linux/macOS and exits)
 ```
 
-**Gate:** `make check` is the single entry — `gofmt -l`, `go vet`, `go test -race`, `go build`, `staticcheck`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Config lookup order: `-config <path>` > `$CODEGRAPH_CONFIG` > `./codegraph-config.yaml` > `~/.config/codegraph/config.yaml`.
 
-**Flags:** `-workdir` (default `.`), `-config`, `-no-sync`, `-warm-daemon` (pre-warm the daemon via the normal client path and exit).
+```yaml
+# ~/.config/codegraph/config.yaml
+workdirs:
+  - ~/projects
+exclude_dirs:
+  - vendor
+  - "*.generated"
+index_workers: 4
+nice: 10
+```
 
-Extractor upgrades bump the index schema revision; the daemon detects the mismatch on first start after upgrade and rebuilds automatically — `status` reports the pending rebuild while it runs.
+`workdirs` in `config.yaml` also serves as the root directory allowlist for indexing. When no YAML config is present, only directories under `$HOME` are allowed by default; add paths outside `$HOME` to `workdirs` before indexing them.
 
-</details>
+| Environment Variable | Default | Description |
+| --- | --- | --- |
+| `CODEGRAPH_CONFIG` | `(unset)` | Path to YAML config file when `-config` is not passed |
+| `CODEGRAPH_EXCLUDE_DIRS` | `(unset)` | Comma-separated directory names, globs, or relative paths to ignore (appended to YAML `exclude_dirs`) |
+| `CODEGRAPH_NO_DAEMON` | `0` | Set `1` on Linux/macOS to run an isolated in-process server without the shared daemon (Windows always runs in direct mode) |
+| `CODEGRAPH_DAEMON_IDLE_TIMEOUT_MS` | `300000` | Idle timeout in milliseconds before the background daemon exits (`0` disables) |
+| `CODEGRAPH_INDEX_WORKERS` | `min(8, NumCPU-1)` | Parallel worker count for file indexing |
+| `CODEGRAPH_MCP_TOKEN` | `(unset)` | Optional shared token required between local proxy and daemon |
+| `CODEGRAPH_LOG_LEVEL` | `info` | Log verbosity (`debug`, `info`, `warn`, `error`) |
+| `DISPATCH_ROLE` / `DISPATCH_READONLY` | `(unset)` / `0` | Blocks `store_fact` writes when `DISPATCH_READONLY=1`, role is explicitly non-`worker`, or a managed subagent terminal lacks a parent-granted `worker` role (peer process chain checked on Linux; own process env only on macOS/Windows) |
 
-## Credits & License
+## Query Actions
 
-Based on [colbymchenry/codegraph](https://github.com/colbymchenry/codegraph) — this Go port mirrors its 8-tool MCP surface behind a single `codegraph(action=…)` router and adds the `affected` extension, shared daemon, and fact storage.
+Call the `codegraph` MCP tool with `action` plus action-specific parameters (`projectPath` selects a repository by absolute path; `path` narrows directory-scoped queries to a subdirectory):
 
-MIT License.
+| Action | Key Parameters | Purpose |
+| --- | --- | --- |
+| `explore` | `query`, `path`, `max`, `skipCode` | Summarize project architecture (empty `query`) or trace symbols matching a query |
+| `search` | `pattern` (req), `regex`, `ignore_case`, `glob`, `path` | Exact text search by default, or regular expression search when `regex=true` |
+| `files` | `pattern` / `glob`, `path`, `max` | List workspace files matching glob filters (lists indexed source files only in broad directory mode) |
+| `node` | `name`, `file`, `line`, `includeCode`, `offset`, `limit` | Inspect a symbol definition and its callers/callees, or read a line range from a file |
+| `callers` | `name` (req), `file`, `path`, `glob`, `max` | Find functions and methods that directly call `name` |
+| `callees` | `name` (req), `file`, `path`, `glob`, `max` | Find functions and methods directly called by `name` |
+| `impact` | `name` (req), `file`, `depth` (max `5`), `path` | Trace upstream callers layer by layer to see what a change to `name` can break |
+| `affected` | `files` (req), `depth` (default `5`, max `10`), `filter` | Trace modified files back to affected related test files |
+| `communities` | `max`, `minSize`, `projectPath` | Group closely connected symbols across the full project graph to highlight module boundaries |
+| `status` | `path`, `projectPath` | View indexed file/symbol/call-edge counts, background reindex queue status, or check whether a path is indexed |
+| `store_fact` | `targetFile` (req), `content` (req), `targetSymbol`, `supersedes` | Save project notes attached to a file or symbol across sessions (write-protected) |
+| `search_facts` | `query`, `targetFile`, `targetSymbol`, `status` | Search saved project notes by keyword, file, or symbol |
+
+```json
+{"action": "explore", "query": "authentication middleware"}
+{"action": "impact", "name": "ResolveAll", "file": "resolver.go", "depth": 3}
+{"action": "affected", "files": ["internal/server/tools.go"]}
+```
+
+## Supported Languages and Frameworks
+
+- **Tree-sitter AST (15 languages)**: Go (`.go`), TypeScript (`.ts`, `.tsx`), JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Rust (`.rs`), C (`.c`, `.h`), C++ (`.cpp`, `.cc`, `.cxx`, `.hpp`, `.hxx`), Java (`.java`), Kotlin (`.kt`, `.kts`), C# (`.cs`), Scala (`.scala`), Swift (`.swift`), Ruby (`.rb`), PHP (`.php`), Lua (`.lua`).
+- **Component & Structural Extractors (9 languages)**: Vue (`.vue`), Svelte (`.svelte`), Astro (`.astro`), Objective-C (`.m`, `.mm`), Dart (`.dart`), Luau (`.luau`), R (`.r`, `.R`), Liquid (`.liquid`), Pascal (`.pas`, `.dpr`, `.dpk`, `.lpr`).
+- **Web & Routing Frameworks (19 frameworks)**:
+  - **Go**: Gin, chi, gorilla/mux, GoFrame
+  - **JS / TS**: Express, NestJS, React Router
+  - **Python**: Flask, FastAPI, Django
+  - **Rust**: Axum, Actix Web, Rocket
+  - **Other**: Laravel (PHP), Ruby on Rails (Ruby), Spring (Java), ASP.NET (C#), Vapor (Swift), Play Framework (Scala)
+- **Cross-Language & Workspace Imports**: Resolves Go modules (`go.mod`), Cargo workspaces, TypeScript `tsconfig.json` path aliases, Go CGO bridges, Python C extensions, React Native / Expo native modules, and Swift / Objective-C `@objc` bridges.
+
+## Development
+
+Run the full format, lint, race-test, and build suite via [`Makefile`](Makefile):
+
+```bash
+go install honnef.co/go/tools/cmd/staticcheck@2026.1
+make check
+```
+
+See [CHANGELOG.md](CHANGELOG.md) for release notes and [LICENSE](LICENSE) for MIT license terms.

@@ -100,11 +100,12 @@ func RunProxy(conn net.Conn, br *bufio.Reader, hello Hello) (ProxyResult, error)
 	})
 	defer stopWD()
 
+	stdin, stdout := os.Stdin, os.Stdout
 	stdinErr := make(chan error, 1)
 	stdoutErr := make(chan error, 1)
 	// Host stdin → daemon (after optional leftover in br is empty).
 	go func() {
-		_, err := io.Copy(conn, os.Stdin)
+		_, err := io.Copy(conn, stdin)
 		if err != nil {
 			// The copy itself failed (stdin error or dead conn): the
 			// legacy full close is the right teardown.
@@ -120,7 +121,7 @@ func RunProxy(conn net.Conn, br *bufio.Reader, hello Hello) (ProxyResult, error)
 	go func() {
 		// Anything already buffered after hello (shouldn't be) then the rest of the conn.
 		mr := io.MultiReader(br, conn)
-		_, err := io.Copy(os.Stdout, mr)
+		_, err := io.Copy(stdout, mr)
 		stdoutErr <- err
 	}()
 

@@ -13,17 +13,17 @@ import "strings"
 // unit-tested on every platform (GOOS=linux CI included); only the os.Getenv
 // wiring lives in writeauth_other.go behind the !linux tag.
 func selfEnvWriteAuthFrom(getenv func(string) string) WriteAuth {
-	if envTruthyOther(getenv("CTXMODE_READONLY")) {
-		return WriteAuth{Allowed: false, Reason: "CTXMODE_READONLY set"}
+	if envTruthyOther(getenv("DISPATCH_READONLY")) {
+		return WriteAuth{Allowed: false, Reason: "DISPATCH_READONLY set"}
 	}
 	if strings.TrimSpace(getenv("PI_ROLE")) != "" {
 		return WriteAuth{Allowed: false, Reason: "PI_ROLE set"}
 	}
-	if v := strings.TrimSpace(getenv("CTXMODE_ROLE")); v != "" && strings.ToLower(v) != "worker" {
-		return WriteAuth{Allowed: false, Reason: "CTXMODE_ROLE=" + v}
+	if v := strings.TrimSpace(getenv("DISPATCH_ROLE")); v != "" && strings.ToLower(v) != "worker" {
+		return WriteAuth{Allowed: false, Reason: "DISPATCH_ROLE=" + v}
 	}
 	if strings.TrimSpace(getenv("PI_SUBAGENT")) == "1" &&
-		strings.ToLower(strings.TrimSpace(getenv("CTXMODE_ROLE"))) != "worker" {
+		strings.ToLower(strings.TrimSpace(getenv("DISPATCH_ROLE"))) != "worker" {
 		return WriteAuth{Allowed: false, Reason: "PI_SUBAGENT without worker role"}
 	}
 	return WriteAuth{Allowed: true, Reason: "non-linux: no read-only marker in own environment"}

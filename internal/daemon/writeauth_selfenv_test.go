@@ -19,17 +19,17 @@ func TestSelfEnvWriteAuth(t *testing.T) {
 		want bool
 	}{
 		{"clean env allows", map[string]string{"USER": "dev"}, true},
-		{"CTXMODE_READONLY=1 denies", map[string]string{"CTXMODE_READONLY": "1"}, false},
-		{"CTXMODE_READONLY=true denies", map[string]string{"CTXMODE_READONLY": "TrUe"}, false},
-		{"CTXMODE_READONLY=0 allows", map[string]string{"CTXMODE_READONLY": "0"}, true},
+		{"DISPATCH_READONLY=1 denies", map[string]string{"DISPATCH_READONLY": "1"}, false},
+		{"DISPATCH_READONLY=true denies", map[string]string{"DISPATCH_READONLY": "TrUe"}, false},
+		{"DISPATCH_READONLY=0 allows", map[string]string{"DISPATCH_READONLY": "0"}, true},
 		{"PI_ROLE non-empty denies", map[string]string{"PI_ROLE": "scout"}, false},
-		{"CTXMODE_ROLE=scout denies", map[string]string{"CTXMODE_ROLE": "scout"}, false},
-		{"CTXMODE_ROLE=oracle denies", map[string]string{"CTXMODE_ROLE": "oracle"}, false},
-		{"CTXMODE_ROLE=worker allows", map[string]string{"CTXMODE_ROLE": "worker"}, true},
-		{"CTXMODE_ROLE=WORKER case-insensitive", map[string]string{"CTXMODE_ROLE": "  WoRkEr "}, true},
+		{"DISPATCH_ROLE=scout denies", map[string]string{"DISPATCH_ROLE": "scout"}, false},
+		{"DISPATCH_ROLE=oracle denies", map[string]string{"DISPATCH_ROLE": "oracle"}, false},
+		{"DISPATCH_ROLE=worker allows", map[string]string{"DISPATCH_ROLE": "worker"}, true},
+		{"DISPATCH_ROLE=WORKER case-insensitive", map[string]string{"DISPATCH_ROLE": "  WoRkEr "}, true},
 		{"PI_SUBAGENT=1 alone denies", map[string]string{"PI_SUBAGENT": "1"}, false},
-		{"PI_SUBAGENT=1 with worker allows", map[string]string{"PI_SUBAGENT": "1", "CTXMODE_ROLE": "worker"}, true},
-		{"PI_SUBAGENT=1 with scout denies", map[string]string{"PI_SUBAGENT": "1", "CTXMODE_ROLE": "scout"}, false},
+		{"PI_SUBAGENT=1 with worker allows", map[string]string{"PI_SUBAGENT": "1", "DISPATCH_ROLE": "worker"}, true},
+		{"PI_SUBAGENT=1 with scout denies", map[string]string{"PI_SUBAGENT": "1", "DISPATCH_ROLE": "scout"}, false},
 		{"PI_SUBAGENT=0 allows", map[string]string{"PI_SUBAGENT": "0"}, true},
 	}
 	for _, c := range cases {

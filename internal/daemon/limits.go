@@ -6,6 +6,12 @@ import (
 	"runtime"
 )
 
+// Process & daemon resource limits are split across 4 non-interchangeable layers:
+//   - index_workers: bounds AST extraction worker-pool concurrency (internal/extraction).
+//   - max_procs: caps GOMAXPROCS (Go scheduler width; does not cover CGo OS threads).
+//   - nice: lowers CFS scheduling priority via setpriority(2) (soft yield; Linux walks /proc/self/task).
+//   - cpu_quota_percent: cgroup v2 hard CPUQuota cap via systemd-run --scope (covers Go + CGo threads).
+
 // ApplyProcessLimits applies the configured process resource preferences to
 // the current process. Both knobs are best-effort and never abort startup:
 //
