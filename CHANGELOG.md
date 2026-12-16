@@ -5,6 +5,9 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+### Fixed
+- Stop and unregister daemon signal watchers on shutdown, preventing leaks across repeated in-process daemon runs.
+
 ## [0.10.0] - 2026-12-16
 
 ### Added

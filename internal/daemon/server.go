@@ -810,8 +810,13 @@ func runAsDaemon(root string, authHandler AuthSessionHandler, handler SessionHan
 				}
 			}
 			// Signal handlers
-			go watchSignals(func() { d.Stop("signal") })
+			signalsDone := make(chan struct{})
+			go func() {
+				defer close(signalsDone)
+				watchSignals(d.ctx.Done(), func() { d.Stop("signal") })
+			}()
 			d.Wait()
+			<-signalsDone
 			return nil
 		}
 		// Taken.
