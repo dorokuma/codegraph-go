@@ -48,25 +48,26 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-amd64
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-amd64
       - name: Build Linux amd64
         env:
           CGO_ENABLED: '1'
-        run: go build -trimpath -o codegraph-go-v0.10.0-linux-amd64 ./cmd/codegraph-go
+        run: go build -trimpath -o "codegraph-go-${RELEASE_TAG}-linux-amd64" ./cmd/codegraph-go
       - name: Checksum Linux amd64
-        run: sha256sum codegraph-go-v0.10.0-linux-amd64 > codegraph-go-v0.10.0-linux-amd64.sha256
+        run: sha256sum "codegraph-go-${RELEASE_TAG}-linux-amd64" > "codegraph-go-${RELEASE_TAG}-linux-amd64.sha256"
       - name: Attach verified executable and checksum
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           sha256sum -c codegraph-go-windows-amd64.exe.sha256
-          sha256sum -c codegraph-go-v0.10.0-linux-amd64.sha256
-          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber codegraph-go-windows-amd64.exe codegraph-go-windows-amd64.exe.sha256 codegraph-go-v0.10.0-linux-amd64 codegraph-go-v0.10.0-linux-amd64.sha256
+          sha256sum -c "codegraph-go-${RELEASE_TAG}-linux-amd64.sha256"
+          gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber codegraph-go-windows-amd64.exe codegraph-go-windows-amd64.exe.sha256 "codegraph-go-${RELEASE_TAG}-linux-amd64" "codegraph-go-${RELEASE_TAG}-linux-amd64.sha256"
