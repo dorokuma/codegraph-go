@@ -1407,6 +1407,36 @@ func (l *permErrListener) Accept() (net.Conn, error) {
 func (l *permErrListener) Close() error   { return nil }
 func (l *permErrListener) Addr() net.Addr { return &net.UnixAddr{Name: "perm-err", Net: "unix"} }
 
+// TestRunAsDaemonIdleExitStopsSignalWatcher is the end-to-end regression for
+// the signal-watcher leak: each RunAsDaemon spawns a watchSignals goroutine
+// that used to outlive the daemon, piling up one stuck goroutine per start.
+// Three consecutive idle exits in one process must each bring the watcher
+// count back to zero — the watcher exits via ctx.Done when the daemon shuts
+// down. No OS signal is sent on this path.
+func TestRunAsDaemonIdleExitStopsSignalWatcher(t *testing.T) {
+	requireUnixDaemon(t)
+	t.Setenv(EnvIdleTimeoutMS, "50")
+	root := t.TempDir()
+	watcherCount := func() int {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if n == len(buf) {
+			t.Fatal("goroutine stack snapshot truncated")
+		}
+		return strings.Count(string(buf[:n]), ".watchSignals(")
+	}
+	before := watcherCount()
+
+	for i := 0; i < 3; i++ {
+		if err := RunAsDaemon(root, func(context.Context, io.ReadWriteCloser) error { return nil }, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got := watcherCount(); got != before {
+			t.Fatalf("run %d: signal watchers after daemon exit = %d, want %d (no OS signal sent)", i, got, before)
+		}
+	}
+}
+
 func TestAcceptLoopPermanentErrorsNoSelfDeadlock(t *testing.T) {
 	d := New("", func(context.Context, io.ReadWriteCloser) error { return nil })
 	d.idleAfter = 0
