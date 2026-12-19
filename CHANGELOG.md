@@ -5,6 +5,14 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-12-20
+
+### Fixed
+- Scope `safelog.SetupLogger` cleanup closures to their own writer instance with idempotent `sync.Once` guards and close superseded writers outside `globalMu`, preventing stale or concurrent cleanup calls from clearing or closing an active logger writer.
+
+### Changed
+- Display / daemon wire version **0.10.2**（同步更新双语 README 发布版本引用）。
+
 ## [0.10.1] - 2026-12-16
 
 ### Fixed

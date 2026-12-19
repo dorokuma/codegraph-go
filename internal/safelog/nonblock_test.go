@@ -371,3 +371,151 @@ func TestCloseDrainsPromptlyWithoutSelfDeadlock(t *testing.T) {
 		t.Fatalf("drained %d/17 lines (pending=%d)", g.count(), gw.pending.Load())
 	}
 }
+
+func TestSetupLoggerScopedCleanupPreservesActiveWriter(t *testing.T) {
+	oldStderr, oldSlog, oldOut, oldFlags, oldPrefix := os.Stderr, slog.Default(), log.Writer(), log.Flags(), log.Prefix()
+	defer func() {
+		os.Stderr = oldStderr
+		slog.SetDefault(oldSlog)
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+		log.SetPrefix(oldPrefix)
+	}()
+
+	r1, wp1, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r1.Close()
+	defer wp1.Close()
+
+	r2, wp2, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.Close()
+	defer wp2.Close()
+
+	os.Stderr = wp1
+	_, cleanup1 := SetupLogger("info")
+	globalMu.Lock()
+	w1 := globalWriter
+	globalMu.Unlock()
+	if w1 == nil {
+		t.Fatal("first SetupLogger did not install globalWriter")
+	}
+
+	os.Stderr = wp2
+	logger2, cleanup2 := SetupLogger("info")
+	defer cleanup2()
+	globalMu.Lock()
+	w2 := globalWriter
+	globalMu.Unlock()
+	if w2 == nil || w2 == w1 {
+		t.Fatalf("second SetupLogger did not install a distinct globalWriter (w1=%p, w2=%p)", w1, w2)
+	}
+	if !w1.closed.Load() {
+		t.Fatal("second SetupLogger did not close superseded writer")
+	}
+
+	// Stale cleanup1 must not clear or close the active second writer.
+	cleanup1()
+	globalMu.Lock()
+	gotAfterStale := globalWriter
+	globalMu.Unlock()
+	if gotAfterStale != w2 {
+		t.Fatalf("stale cleanup1 modified globalWriter: got %p, want %p", gotAfterStale, w2)
+	}
+	if w2.closed.Load() {
+		t.Fatal("stale cleanup1 closed active second writer")
+	}
+
+	logger2.Info("still-alive-after-stale-cleanup")
+	if rem := Flush(2 * time.Second); rem != 0 {
+		t.Fatalf("Flush after stale cleanup1 reported %d pending, want 0", rem)
+	}
+
+	cleanup2()
+	globalMu.Lock()
+	gotAfterActive := globalWriter
+	globalMu.Unlock()
+	if gotAfterActive != nil {
+		t.Fatalf("active cleanup2 left globalWriter=%p, want nil", gotAfterActive)
+	}
+	if !w2.closed.Load() {
+		t.Fatal("active cleanup2 did not close second writer")
+	}
+
+	_ = wp2.Close()
+	out2, err := io.ReadAll(r2)
+	if err != nil {
+		t.Fatalf("read second pipe: %v", err)
+	}
+	if !strings.Contains(string(out2), "still-alive-after-stale-cleanup") {
+		t.Fatalf("second writer lost log after stale cleanup1: %q", string(out2))
+	}
+}
+
+func TestSetupLoggerCleanupConcurrentIdempotent(t *testing.T) {
+	oldStderr, oldSlog, oldOut, oldFlags, oldPrefix := os.Stderr, slog.Default(), log.Writer(), log.Flags(), log.Prefix()
+	defer func() {
+		os.Stderr = oldStderr
+		slog.SetDefault(oldSlog)
+		log.SetOutput(oldOut)
+		log.SetFlags(oldFlags)
+		log.SetPrefix(oldPrefix)
+	}()
+
+	r, wp, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer wp.Close()
+
+	os.Stderr = wp
+	logger, cleanup := SetupLogger("info")
+	globalMu.Lock()
+	w := globalWriter
+	globalMu.Unlock()
+	if w == nil {
+		t.Fatal("SetupLogger did not install globalWriter")
+	}
+
+	logger.Info("concurrent-cleanup-line")
+
+	const goroutines = 8
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			cleanup()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	// Repeated sequential call must also remain a safe no-op.
+	cleanup()
+
+	globalMu.Lock()
+	got := globalWriter
+	globalMu.Unlock()
+	if got != nil {
+		t.Fatalf("globalWriter=%p after cleanup, want nil", got)
+	}
+	if !w.closed.Load() {
+		t.Fatal("writer not closed after concurrent cleanup")
+	}
+
+	_ = wp.Close()
+	out, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read pipe: %v", err)
+	}
+	if !strings.Contains(string(out), "concurrent-cleanup-line") {
+		t.Fatalf("concurrent cleanup lost buffered line: %q", string(out))
+	}
+}

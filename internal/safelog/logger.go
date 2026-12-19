@@ -29,21 +29,17 @@ var (
 // On unrecognised values "info" is used.
 func SetupLogger(level string) (*slog.Logger, func()) {
 	globalMu.Lock()
-	defer globalMu.Unlock()
 
-	// Close any previous writer (defensive; normally called once).
-	if globalWriter != nil {
-		globalWriter.Close()
-	}
-
-	globalWriter = newNonBlockWriter(os.Stderr, writerChCap)
+	prev := globalWriter
+	w := newNonBlockWriter(os.Stderr, writerChCap)
+	globalWriter = w
 
 	// H1: every byte that reaches the writer passes through the scrubbing
 	// writer, so legacy log.Printf / log.Fatalf calls in lower layers (db,
 	// extraction, …) — which bypass the slog handler — are secret-scrubbed
 	// too. The slog handler additionally blanks whole values under sensitive
 	// keys via ReplaceAttr before formatting.
-	scrub := &scrubbingWriter{w: globalWriter}
+	scrub := &scrubbingWriter{w: w}
 
 	// Route the standard log package through the non-blocking writer so all
 	// existing log.Printf / log.Fatalf calls in lower layers (db, extraction,
@@ -61,14 +57,24 @@ func SetupLogger(level string) (*slog.Logger, func()) {
 	logger := slog.New(textHandler)
 	slog.SetDefault(logger)
 
+	globalMu.Unlock()
+
+	// Close any superseded writer outside globalMu so a slow/blocked previous
+	// stderr cannot stall concurrent Flush or cleanup calls.
+	if prev != nil {
+		prev.Close()
+	}
+
+	var once sync.Once
 	cleanup := func() {
-		globalMu.Lock()
-		w := globalWriter
-		globalWriter = nil
-		globalMu.Unlock()
-		if w != nil {
+		once.Do(func() {
+			globalMu.Lock()
+			if globalWriter == w {
+				globalWriter = nil
+			}
+			globalMu.Unlock()
 			w.Close()
-		}
+		})
 	}
 
 	return logger, cleanup
