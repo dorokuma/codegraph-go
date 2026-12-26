@@ -383,9 +383,14 @@ func TestDaemonSocketFallbackPermissions(t *testing.T) {
 	}
 	defer d.Stop("test end")
 
-	// Ensure fallback path (in tmpdir) was selected.
-	if !strings.Contains(d.SocketPath(), os.TempDir()) {
-		t.Fatalf("expected tmpdir fallback socket, got %s", d.SocketPath())
+	// Ensure private fallback directory (0700, outside .codegraph) was selected.
+	if filepath.Dir(d.SocketPath()) != fallbackSocketBaseDir() {
+		t.Fatalf("expected fallback socket in %s, got %s", fallbackSocketBaseDir(), d.SocketPath())
+	}
+	if pfi, err := os.Lstat(filepath.Dir(d.SocketPath())); err != nil {
+		t.Fatalf("lstat fallback dir: %v", err)
+	} else if pfi.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("fallback dir permissions = %#o, want 0700", pfi.Mode().Perm())
 	}
 	fi, err := os.Stat(d.SocketPath())
 	if err != nil {

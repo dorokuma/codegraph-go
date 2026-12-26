@@ -1187,9 +1187,11 @@ func TestToolStatusExtraRootWatcherObservability(t *testing.T) {
 	s, _ := setupToolServer(t)
 	defer s.closeProjectCache()
 	extra := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(extra, ".codegraph"), 0o755); err != nil {
+	extraDB, err := db.Open(extra)
+	if err != nil {
 		t.Fatal(err)
 	}
+	_ = extraDB.Close()
 	s.Workdirs = []string{s.Workdir, extra}
 
 	// Healthy extra watcher: its own blind-spot counters must show up for a

@@ -1090,11 +1090,11 @@ func (s *Server) toolStoreFactWithAuth(ctx context.Context, _ *mcp.CallToolReque
 	}
 
 	s.adoptDetectedProject(&args.ProjectPath, []*string{&args.Path, &args.TargetFile})
-	root, database, err := s.resolveProject(args.ProjectPath)
+	root, database, release, err := s.resolveProjectForWrite(args.ProjectPath)
 	if err != nil {
 		return recoverableProjectErr(err)
 	}
-	defer s.releaseProject(root)
+	defer release()
 
 	targetFile, nerr := s.normalizeFactTargetFile(root, args.TargetFile)
 	if nerr != nil {

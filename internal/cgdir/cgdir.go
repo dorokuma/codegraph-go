@@ -68,6 +68,26 @@ func Ensure(dir string) (Identity, error) {
 // platforms without a syscall.Stat_t the fingerprint is the zero value and
 // fingerprinting degrades to "no identity" (the daemon mirrors this with
 // its dirid_other.go fallback).
+// VerifyExisting validates that dir (an existing .codegraph directory) is a
+// real, non-symlink directory whose realpath resolves to itself, without
+// creating it if missing. Used by db.OpenReadOnly.
+func VerifyExisting(dir string) (Identity, error) {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return Identity{}, fmt.Errorf("stat .codegraph dir %s: %w", dir, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return Identity{}, fmt.Errorf(".codegraph is a symlink; refusing to open %s: remove the symlink and re-create the index (codegraph-go init) so the database files stay inside the project", dir)
+	}
+	if !fi.IsDir() {
+		return Identity{}, fmt.Errorf(".codegraph is not a directory: %s", dir)
+	}
+	if err := verifyRealPath(dir); err != nil {
+		return Identity{}, err
+	}
+	return statIdentity(dir)
+}
+
 type Identity struct {
 	Dev uint64
 	Ino uint64

@@ -32,7 +32,8 @@ type DB struct {
 	// Linux the connection DSN is built as /proc/self/fd/<fd>/codegraph.db
 	// (see pinnedDBPath), so the fd must stay open for the whole connection
 	// lifetime — it is released in Close, after the last connection is gone.
-	pinned *pinnedDir
+	pinned   *pinnedDir
+	readOnly bool
 }
 
 // ErrIndexInUse marks the A1 single-writer lock conflict: Open failed
@@ -226,6 +227,83 @@ func Open(workdir string) (db *DB, err error) {
 	return db, nil
 }
 
+// OpenReadOnly opens an existing SQLite database at .codegraph/codegraph.db
+// under workdir in read-only mode without acquiring the exclusive
+// codegraph.lock file lock or running write migrations. It uses SQLite
+// ?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1) so cross-project
+// read-only queries can concurrently read WAL alongside an independent writer
+// daemon without causing bidirectional ErrIndexInUse deadlocks.
+func OpenReadOnly(workdir string) (db *DB, err error) {
+	absWorkdir, aerr := filepath.Abs(workdir)
+	if aerr != nil {
+		return nil, fmt.Errorf("resolve workdir %q: %w", workdir, aerr)
+	}
+	workdir = absWorkdir
+
+	dir := filepath.Join(workdir, ".codegraph")
+	if _, err := cgdir.VerifyExisting(dir); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(dir, "codegraph.db")
+	fi, lerr := os.Lstat(dbPath)
+	if lerr != nil {
+		return nil, fmt.Errorf("stat database %s: %w", dbPath, lerr)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("database %s is a symlink; refusing to open", dbPath)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("database %s is not a regular file", dbPath)
+	}
+
+	pinned, perr := pinDir(dir)
+	if perr != nil {
+		return nil, perr
+	}
+	defer func() {
+		if err != nil || db == nil {
+			_ = pinned.close()
+		}
+	}()
+
+	if err := pinned.recheckDir(dir); err != nil {
+		return nil, err
+	}
+	if err := pinned.recheckChild(dir, "codegraph.db", dbPath); err != nil {
+		return nil, err
+	}
+
+	dsnPath, dsnErr := pinnedDBPath(pinned, dir)
+	if dsnErr != nil {
+		return nil, dsnErr
+	}
+	dsn := sqliteReadOnlyFileDSN(dsnPath)
+	conn, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite read-only: %w", err)
+	}
+	conn.SetMaxOpenConns(4)
+
+	var one int
+	if err := conn.QueryRow("SELECT 1 FROM sqlite_master LIMIT 1").Scan(&one); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		_ = conn.Close()
+		return nil, fmt.Errorf("verify read-only sqlite: %w", err)
+	}
+
+	if err := pinned.recheckChild(dir, "codegraph.db", dbPath); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	db = &DB{conn: conn, path: dbPath, pinned: pinned, readOnly: true}
+	return db, nil
+}
+
+// ReadOnly reports whether this DB handle was opened via OpenReadOnly.
+func (d *DB) ReadOnly() bool {
+	return d.readOnly
+}
+
 // ensureFTSBackfill rebuilds nodes_fts when it is out of sync with nodes
 // (typical after upgrading a pre-FTS database).
 //
@@ -316,7 +394,7 @@ func (d *DB) Path() string {
 
 // sqliteFileDSN builds a modernc.org/sqlite URI with path characters escaped
 // so spaces, #, ?, and & in the filesystem path are not parsed as URI syntax.
-func sqliteFileDSN(dbPath string) string {
+func escapeSQLiteURIPath(dbPath string) string {
 	// Percent-encode URI-significant characters only; keep path separators.
 	esc := strings.NewReplacer(
 		"%", "%25",
@@ -328,8 +406,19 @@ func sqliteFileDSN(dbPath string) string {
 	if filepath.VolumeName(dbPath) != "" && !strings.HasPrefix(esc, "/") {
 		esc = "/" + esc
 	}
+	return esc
+}
+
+func sqliteFileDSN(dbPath string) string {
 	// file:///abs/path form: "file://" + "/abs/..." → three slashes.
-	return "file://" + esc + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	return "file://" + escapeSQLiteURIPath(dbPath) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+}
+
+func sqliteReadOnlyFileDSN(dbPath string) string {
+	// Read-only WAL reader: mode=ro refuses writes and DB creation,
+	// busy_timeout(5000) waits through transient writer checkpoints, and
+	// query_only(1) reinforces read-only at SQLite's VM layer.
+	return "file://" + escapeSQLiteURIPath(dbPath) + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
 }
 
 // ensureFTSTokenize checks whether nodes_fts has the tokenize clause and

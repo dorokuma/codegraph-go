@@ -36,15 +36,52 @@ func TestSocketCandidatesInProject(t *testing.T) {
 
 func TestSocketCandidatesLongPathFallsToTmp(t *testing.T) {
 	requireUnixDaemon(t)
-	// Build a root so in-project sock exceeds limit.
+	// With XDG_RUNTIME_DIR unset, long paths fall back to <TMPDIR>/codegraph-go-<euid>/<hash>.sock.
+	t.Setenv("XDG_RUNTIME_DIR", "")
 	long := strings.Repeat("a", 120)
 	root := filepath.Join("/tmp", long, "proj")
 	c := SocketCandidates(root)
 	if len(c) != 1 {
-		t.Fatalf("long path candidates=%v want single tmpdir", c)
+		t.Fatalf("long path candidates=%v want single private fallback", c)
 	}
-	if !strings.Contains(c[0], os.TempDir()) {
-		t.Fatalf("want tmpdir socket, got %q", c[0])
+	parent := filepath.Dir(c[0])
+	if filepath.Dir(parent) != filepath.Clean(os.TempDir()) && filepath.Dir(parent) != "/tmp" {
+		t.Fatalf("want socket inside user-private tmpdir subdir, got %q", c[0])
+	}
+	if !strings.HasPrefix(filepath.Base(parent), "codegraph-go-") {
+		t.Fatalf("want user-private subdir codegraph-go-<euid>, got %q", parent)
+	}
+}
+
+func TestSocketCandidatesPrefersPrivateXDGRuntimeDir(t *testing.T) {
+	requireUnixDaemon(t)
+	xdg, err := os.MkdirTemp("", "cgx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(xdg) })
+	if err := os.Chmod(xdg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	long := strings.Repeat("a", 120)
+	root := filepath.Join("/tmp", long, "proj")
+	c := SocketCandidates(root)
+	if len(c) != 1 {
+		t.Fatalf("candidates=%v want single XDG fallback", c)
+	}
+	wantDir := filepath.Join(xdg, "codegraph-go")
+	if filepath.Dir(c[0]) != wantDir {
+		t.Fatalf("fallback dir = %q, want %q", filepath.Dir(c[0]), wantDir)
+	}
+
+	// Over-permissive XDG_RUNTIME_DIR (0755) must be ignored in favor of private tmp subdir.
+	if err := os.Chmod(xdg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c2 := SocketCandidates(root)
+	if len(c2) != 1 || filepath.Dir(c2[0]) == wantDir {
+		t.Fatalf("insecure XDG_RUNTIME_DIR must not be used, got %v", c2)
 	}
 }
 

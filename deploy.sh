@@ -196,32 +196,183 @@ else
 fi
 
 echo "=== 停止旧进程 ==="
-# Resolve the daemon workdir BEFORE any artifact handling. The pidfile
-# always sits at <workdir>/.codegraph/daemon.pid, so the workdir is exactly
-# two levels up from the pidfile — including $CODEGRAPH_HOME/daemon.pid,
-# which is the regular location for workdir=$HOME (the HOME-workdir
-# scenario). Candidates in priority order: repo-root pidfile, then legacy
-# CODEGRAPH_HOME pidfile; neither → the repo root (the deployment target).
-# Doing this early matters even when the stop section below gets no pidfile:
-# the /proc scan later must know WORKDIR to find daemons whose pidfile/
-# socket were already removed by an earlier race ("invisible flock holder"),
-# so scan_daemon_pids also covers a HOME-workdir daemon on the "only HOME
-# pidfile" path.
-WORKDIR=""
-for cand in "$ROOT/.codegraph/daemon.pid" "$CODEGRAPH_HOME/daemon.pid"; do
-  if [ -f "$cand" ]; then
-    WORKDIR="$(cd "$(dirname "$(dirname "$cand")")" && pwd)"
-    break
-  fi
-done
-[ -n "$WORKDIR" ] || WORKDIR="$ROOT"
+# Resolve DEPLOY_CFG BEFORE WORKDIR so deploy.sh targets the same configured
+# session root (e.g. workdirs[0] = /root/workspace) as the binary, instead of
+# falling back to the repo subdirectory and spawning an orphan daemon.
+# Priority mirrors Go ConfigPath: $CODEGRAPH_CONFIG > ./codegraph-config.yaml >
+# ~/.config/codegraph/config.yaml ($CODEGRAPH_CONFIG pointing to a missing file
+# is skipped, matching Go L1 behavior).
+DEPLOY_CFG=""
+if [ -n "${CODEGRAPH_CONFIG:-}" ] && [ -f "$CODEGRAPH_CONFIG" ]; then
+  DEPLOY_CFG="$CODEGRAPH_CONFIG"
+elif [ -f "$ROOT/codegraph-config.yaml" ]; then
+  DEPLOY_CFG="$ROOT/codegraph-config.yaml"
+elif [ -f "$HOME/.config/codegraph/config.yaml" ]; then
+  DEPLOY_CFG="$HOME/.config/codegraph/config.yaml"
+fi
 
-# Project-scoped tmp socket for the resolved WORKDIR: mirrors the Go-side
-# projectHash (sha256(filepath.Clean(root))[:16]) so only THIS project's
-# tmp-fallback socket is removed — never other projects' sockets. WORKDIR is
-# normalized by cd&&pwd, which matches filepath.Clean for the paths that
-# occur here (absolute, no symlinks).
-TMP_SOCK="/tmp/codegraph-go-$(printf '%s' "$WORKDIR" | sha256sum | cut -c1-16).sock"
+# parse_config_workdirs <cfg>: extract canonicalized workdirs list from YAML
+# config (PyYAML preferred, pure-stdlib fallback when PyYAML is absent).
+parse_config_workdirs() {
+  local cfg="$1"
+  [ -n "$cfg" ] && [ -f "$cfg" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$cfg" <<'PY' || true
+import os, re, sys
+
+cfg_path = sys.argv[1]
+try:
+    text = open(cfg_path, "r", encoding="utf-8").read()
+except OSError:
+    sys.exit(0)
+
+wds = []
+try:
+    import yaml  # type: ignore
+    doc = yaml.safe_load(text)
+    if isinstance(doc, dict) and isinstance(doc.get("workdirs"), list):
+        wds = [str(x).strip() for x in doc["workdirs"] if x is not None and str(x).strip()]
+except Exception:
+    in_block = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        m = re.match(r'^workdirs\s*:\s*(.*)$', line)
+        if m:
+            rest = m.group(1).strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                for item in rest[1:-1].split(","):
+                    v = item.strip().strip('"').strip("'")
+                    if v:
+                        wds.append(v)
+                in_block = False
+            else:
+                in_block = True
+            continue
+        if in_block:
+            if re.match(r'^\s+-\s+', line):
+                v = re.sub(r'^\s+-\s+', '', line).strip().strip('"').strip("'")
+                if v:
+                    wds.append(v)
+            elif not line[0].isspace():
+                in_block = False
+
+seen = set()
+for wd in wds:
+    p = os.path.expanduser(wd)
+    if not os.path.isabs(p):
+        p = os.path.abspath(p)
+    if os.path.exists(p):
+        p = os.path.realpath(p)
+    else:
+        p = os.path.normpath(p)
+    if p not in seen:
+        seen.add(p)
+        print(p)
+PY
+}
+
+# find_nearest_daemon_root <start_dir>: walk up from start_dir looking for the
+# nearest non-symlink .codegraph/daemon.pid and print its owning root.
+find_nearest_daemon_root() {
+  local cur="$1" parent
+  cur="$(cd "$cur" 2>/dev/null && pwd -P || printf '%s' "$cur")"
+  while :; do
+    if [ ! -L "$cur/.codegraph" ] && [ -f "$cur/.codegraph/daemon.pid" ]; then
+      printf '%s\n' "$cur"
+      return 0
+    fi
+    parent="$(dirname "$cur")"
+    [ "$parent" = "$cur" ] && break
+    cur="$parent"
+  done
+  return 1
+}
+
+CFG_WORKDIRS=()
+if [ -n "$DEPLOY_CFG" ]; then
+  while IFS= read -r wd; do
+    [ -n "$wd" ] && CFG_WORKDIRS+=("$wd")
+  done < <(parse_config_workdirs "$DEPLOY_CFG")
+fi
+
+# Resolve the daemon workdir BEFORE any artifact handling.
+# Priority order:
+#   1. Configured workdirs from DEPLOY_CFG (first with live .codegraph/daemon.pid,
+#      else first with real .codegraph dir, else workdirs[0]) — aligns with Go
+#      resolveSessionRoot so unified workspace configs never spawn an orphan
+#      daemon inside $ROOT.
+#   2. Walk up from $ROOT for the nearest non-symlink .codegraph/daemon.pid.
+#   3. Legacy $CODEGRAPH_HOME/daemon.pid.
+#   4. Fallback to $ROOT (the repo root).
+WORKDIR=""
+if [ "${#CFG_WORKDIRS[@]}" -gt 0 ]; then
+  for wd in "${CFG_WORKDIRS[@]}"; do
+    if [ ! -L "$wd/.codegraph" ] && [ -f "$wd/.codegraph/daemon.pid" ]; then
+      WORKDIR="$wd"
+      break
+    fi
+  done
+  if [ -z "$WORKDIR" ]; then
+    for wd in "${CFG_WORKDIRS[@]}"; do
+      if [ ! -L "$wd/.codegraph" ] && [ -d "$wd/.codegraph" ]; then
+        WORKDIR="$wd"
+        break
+      fi
+    done
+  fi
+  if [ -z "$WORKDIR" ]; then
+    WORKDIR="${CFG_WORKDIRS[0]}"
+  fi
+fi
+if [ -z "$WORKDIR" ]; then
+  WORKDIR="$(find_nearest_daemon_root "$ROOT" || true)"
+fi
+if [ -z "$WORKDIR" ] && [ ! -L "$CODEGRAPH_HOME" ] && [ -f "$CODEGRAPH_HOME/daemon.pid" ]; then
+  WORKDIR="$(cd "$(dirname "$(dirname "$CODEGRAPH_HOME/daemon.pid")")" && pwd -P)"
+fi
+[ -n "$WORKDIR" ] || WORKDIR="$ROOT"
+echo "resolved daemon workdir: $WORKDIR${DEPLOY_CFG:+ (config: $DEPLOY_CFG)}"
+
+# Project-scoped fallback socket cleanup (aligned with internal/daemon/paths.go
+# & socket_security_unix.go): fallback sockets live in a user-private 0700 dir
+# ($XDG_RUNTIME_DIR/codegraph-go or ${TMPDIR:-/tmp}/codegraph-go-<euid>) named
+# <sha256(Clean(root))[:16]>.sock. Never follow symlinks or touch dirs not owned
+# by our euid with 0700 perms.
+EUID_NUM="$(id -u)"
+cleanup_fallback_sockets_for() {
+  local wd="$1" hash sock_name dir owner perm legacy
+  [ -n "$wd" ] || return 0
+  wd="$(cd "$wd" 2>/dev/null && pwd -P || printf '%s' "$wd")"
+  hash="$(printf '%s' "$wd" | sha256sum | cut -c1-16)"
+  sock_name="${hash}.sock"
+  local dirs=()
+  if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+    dirs+=("${XDG_RUNTIME_DIR%/}/codegraph-go")
+  fi
+  dirs+=("${TMPDIR:-/tmp}/codegraph-go-${EUID_NUM}")
+  if [ "${TMPDIR:-/tmp}" != "/tmp" ]; then
+    dirs+=("/tmp/codegraph-go-${EUID_NUM}")
+  fi
+  for dir in "${dirs[@]}"; do
+    if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+      owner="$(stat -c '%u' "$dir" 2>/dev/null || true)"
+      perm="$(stat -c '%a' "$dir" 2>/dev/null || true)"
+      if [ "$owner" = "$EUID_NUM" ] && [ -n "$perm" ] && [ $((8#$perm & 8#077)) -eq 0 ]; then
+        if [ ! -L "$dir/$sock_name" ]; then
+          rm -f "$dir/$sock_name" 2>/dev/null || true
+        fi
+      fi
+    fi
+  done
+  # Best-effort cleanup of legacy pre-hardening /tmp/codegraph-go-<hash>.sock
+  # only when it is a real non-symlink socket owned by our euid.
+  legacy="/tmp/codegraph-go-${hash}.sock"
+  if [ -S "$legacy" ] && [ ! -L "$legacy" ] && [ "$(stat -c '%u' "$legacy" 2>/dev/null || true)" = "$EUID_NUM" ]; then
+    rm -f "$legacy" 2>/dev/null || true
+  fi
+}
 
 # daemon_matches <pid> <wd>: FULL daemon predicate — argv0 basename ∈
 # {codegraph, codegraph-go} AND cmdline carries "-workdir <wd>" (both sides
@@ -244,13 +395,13 @@ daemon_matches() {
   # Normalize wd (cd && pwd strips a trailing slash and resolves ".") so
   # it compares equal to the daemon's own normalized -workdir value — the
   # shell mirror of the Go-side filepath.Clean in isInvisibleHolder.
-  wd="$(cd "$wd" 2>/dev/null && pwd || printf '%s' "$wd")"
+  wd="$(cd "$wd" 2>/dev/null && pwd -P || printf '%s' "$wd")"
   while IFS= read -r arg; do
     if [ "$prev" = "-workdir" ]; then wdval="$arg"; break; fi
     prev="$arg"
   done < <(tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null)
   [ -n "$wdval" ] || return 1
-  wdval="$(cd "$wdval" 2>/dev/null && pwd || printf '%s' "$wdval")"
+  wdval="$(cd "$wdval" 2>/dev/null && pwd -P || printf '%s' "$wdval")"
   [ "$wdval" = "$wd" ] || return 1
   # Daemon mode only: CODEGRAPH_DAEMON_INTERNAL=1 must be in environ.
   tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx 'CODEGRAPH_DAEMON_INTERNAL=1' || return 1
@@ -260,43 +411,43 @@ daemon_matches() {
 # Kill-state recorded at kill time, consumed by the artifact cleanup and
 # the daemons-registry cleanup below:
 #   KILLED_PID — last daemon pid this deploy killed (registry record match);
-#   KILLED_WDS  — every workdir whose daemon this deploy actually killed.
+#   KILLED_WDS — every workdir whose daemon this deploy actually killed.
 # Artifact cleanup is scoped to exactly KILLED_WDS: never an unconditional
-# rm across both $ROOT/.codegraph and $CODEGRAPH_HOME — that deleted the
-# pidfile/socket of a LIVE daemon of an unrelated workdir when a client
-# respawned it concurrently during the deploy (the invisible-holder wedge,
-# see internal/daemon/recovery.go).
+# rm across unrelated workdirs.
 KILLED_PID=""
-KILLED_WDS=""
+KILLED_WDS=()
+add_killed_wd() {
+  local cand="$1" existing
+  [ -n "$cand" ] || return 0
+  for existing in "${KILLED_WDS[@]}"; do
+    [ "$existing" = "$cand" ] && return 0
+  done
+  KILLED_WDS+=("$cand")
+}
 
 # Legacy known-pid stop: SIGTERM the pid recorded in the CODEGRAPH_HOME
 # pidfile, then a short window for it to exit. The pid is verified against
 # the FULL daemon predicate (daemon_matches) with the workdir implied by
 # that pidfile's location before the signal — same PID-reuse guard as the
-# main kill loop below. NO rm here — deleting the pidfile/socket of a
-# daemon that is still running is exactly what creates the invisible flock
-# holder (the daemon keeps the DB flock while becoming unreachable through
-# every pidfile and socket). Artifacts are only removed below, after the
-# flock is confirmed released and no daemon-mode process for WORKDIR
-# remains.
-PID=$(cat "$CODEGRAPH_HOME/daemon.pid" 2>/dev/null | grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+' | head -1 || true)
-if [ -n "$PID" ]; then
-  LEGACY_WD="$(cd "$(dirname "$(dirname "$CODEGRAPH_HOME/daemon.pid")")" && pwd 2>/dev/null)"
-  if daemon_matches "$PID" "$LEGACY_WD"; then
-    if kill "$PID" 2>/dev/null; then
-      echo "killed daemon pid $PID"
-      # Record the workdir of the daemon this deploy killed; the artifact
-      # cleanup below removes pidfile/socket for exactly these workdirs.
-      KILLED_WDS="$KILLED_WDS $LEGACY_WD"
+# main kill loop below. NO rm here — artifacts are only removed below, after
+# the flock is confirmed released and no daemon-mode process remains.
+if [ ! -L "$CODEGRAPH_HOME" ] && [ -f "$CODEGRAPH_HOME/daemon.pid" ]; then
+  PID=$(cat "$CODEGRAPH_HOME/daemon.pid" 2>/dev/null | grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+' | head -1 || true)
+  if [ -n "$PID" ]; then
+    LEGACY_WD="$(cd "$(dirname "$(dirname "$CODEGRAPH_HOME/daemon.pid")")" && pwd -P 2>/dev/null)"
+    if daemon_matches "$PID" "$LEGACY_WD"; then
+      if kill "$PID" 2>/dev/null; then
+        echo "killed daemon pid $PID"
+        add_killed_wd "$LEGACY_WD"
+      else
+        echo "daemon already stopped"
+      fi
     else
-      echo "daemon already stopped"
+      echo "pid $PID does not match daemon predicate, skipping kill"
     fi
-  else
-    echo "pid $PID does not match daemon predicate, skipping kill"
+    sleep 1
   fi
-  sleep 1
 fi
-
 
 # scan_daemon_pids <workdir>: print pids of daemon-mode codegraph processes
 # whose -workdir value equals the argument (exact match). Reuses
@@ -313,41 +464,63 @@ scan_daemon_pids() {
 }
 
 echo "=== 升级后强制重启 daemon ==="
-# WORKDIR was resolved in the stop section above (first existing pidfile
-# among the two candidate locations, else the repo root). It drives the
-# kill scan, the flock wait, the artifact cleanup, and the pre-warm spawn.
-# Collect every daemon-mode codegraph process targeting WORKDIR, not just
-# the pidfile-recorded one: a deploy race can leave a live daemon whose
-# pidfile and socket dentry were already removed ("invisible flock holder")
-# — the pidfile alone would miss it, and an unconditional rm would then
-# delete the artifacts of a process that still owns the DB flock.
-# (a) every pidfile's recorded pid (both candidate locations), each paired
-#     with the workdir implied by ITS OWN pidfile location — a HOME-workdir
-#     daemon recorded in $CODEGRAPH_HOME/daemon.pid must be verified against
-#     $HOME, not the repo root;
-# (b) /proc scan: codegraph binary + -workdir $WORKDIR +
-#     CODEGRAPH_DAEMON_INTERNAL=1 (daemon mode only — never a foreground
-#     client or direct-mode session). A running daemon keeps its ORIGINAL
-#     argv[0] even after deploy renames its binary on disk to .old: the
-#     basename is still "codegraph-go", so the scan matches it by name —
-#     not by any ".old" suffix in the path.
+# Collect every affected workdir to stop: resolved WORKDIR, all configured
+# workdirs from DEPLOY_CFG, and $ROOT (so any legacy orphan daemon in $ROOT is
+# also stopped cleanly).
+STOP_WDS=()
+add_stop_wd() {
+  local cand="$1" existing
+  [ -n "$cand" ] || return 0
+  cand="$(cd "$cand" 2>/dev/null && pwd -P || printf '%s' "$cand")"
+  for existing in "${STOP_WDS[@]}"; do
+    [ "$existing" = "$cand" ] && return 0
+  done
+  STOP_WDS+=("$cand")
+}
+add_stop_wd "$WORKDIR"
+for wd in "${CFG_WORKDIRS[@]}"; do
+  add_stop_wd "$wd"
+done
+add_stop_wd "$ROOT"
+
+# Collect every daemon-mode codegraph process targeting affected workdirs:
+# (a) every pidfile's recorded pid (STOP_WDS + CODEGRAPH_HOME), each paired
+#     with the workdir implied by its own pidfile location;
+# (b) /proc scan for each workdir in STOP_WDS (covers invisible flock holders
+#     whose pidfile/socket were already removed).
 # Each entry is "<pid>:<expected-workdir>"; daemon_matches verifies against
 # that workdir before ANY signal.
-PIDS=""
-for pf in "$ROOT/.codegraph/daemon.pid" "$CODEGRAPH_HOME/daemon.pid"; do
-  [ -f "$pf" ] || continue
+PID_ENTRIES=()
+add_pid_entry() {
+  local pid="$1" wd="$2" existing
+  [ -n "$pid" ] && [ -n "$wd" ] || return 0
+  for existing in "${PID_ENTRIES[@]}"; do
+    [ "${existing%%:*}" = "$pid" ] && return 0
+  done
+  PID_ENTRIES+=("$pid:$wd")
+}
+
+for wd in "${STOP_WDS[@]}"; do
+  pf="$wd/.codegraph/daemon.pid"
+  [ ! -L "$wd/.codegraph" ] && [ -f "$pf" ] || continue
   PID=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$pf" | grep -oE '[0-9]+' | head -1 || true)
+  [ -n "$PID" ] && add_pid_entry "$PID" "$wd"
+done
+if [ ! -L "$CODEGRAPH_HOME" ] && [ -f "$CODEGRAPH_HOME/daemon.pid" ]; then
+  PID=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$CODEGRAPH_HOME/daemon.pid" | grep -oE '[0-9]+' | head -1 || true)
   if [ -n "$PID" ]; then
-    PFWD="$(cd "$(dirname "$(dirname "$pf")")" && pwd)"
-    if ! echo "$PIDS" | grep -qw "$PID"; then PIDS="$PIDS $PID:$PFWD"; fi
+    PFWD="$(cd "$(dirname "$(dirname "$CODEGRAPH_HOME/daemon.pid")")" && pwd -P)"
+    add_pid_entry "$PID" "$PFWD"
   fi
+fi
+
+for wd in "${STOP_WDS[@]}"; do
+  for PID in $(scan_daemon_pids "$wd"); do
+    add_pid_entry "$PID" "$wd"
+  done
 done
 
-for PID in $(scan_daemon_pids "$WORKDIR"); do
-  if ! echo "$PIDS" | grep -qw "$PID"; then PIDS="$PIDS $PID:$WORKDIR"; fi
-done
-
-for entry in $PIDS; do
+for entry in "${PID_ENTRIES[@]}"; do
   PID="${entry%%:*}"
   PIDWD="${entry#*:}"
   if [ ! -r "/proc/$PID/cmdline" ]; then
@@ -381,32 +554,30 @@ for entry in $PIDS; do
       echo "daemon pid $PID exited"
     fi
     KILLED_PID="$PID"
-    # Record the workdir of this killed daemon — the artifact cleanup below
-    # is scoped to exactly these workdirs, never an unconditional rm of
-    # other locations (see cleanup block).
-    KILLED_WDS="$KILLED_WDS $PIDWD"
+    add_killed_wd "$PIDWD"
   else
     echo "pid $PID does not match daemon predicate (expected workdir $PIDWD), skipping kill"
   fi
 done
 
-# Only now, after every target is dead, wait for the DB flock to be
-# released and confirm no daemon-mode process for WORKDIR remains BEFORE
-# removing artifacts. The rm here used to be the trigger of the
-# invisible-holder wedge: deleting the pidfile/socket of a daemon that is
-# still running (mid-spawn, or not yet dead) makes it unreachable forever
-# while it keeps holding the flock.
-mkdir -p "$WORKDIR/.codegraph"
+# Only now, after every target is dead, wait for the DB flock to be released
+# and confirm no daemon-mode process for WORKDIR remains BEFORE removing
+# artifacts. Never create $WORKDIR/.codegraph or an empty codegraph.lock here:
+# if the lockfile does not exist, no process holds the flock; directory creation
+# is delegated exclusively to the binary's cgdir.Ensure (mode 0700).
 [ -L "$WORKDIR/.codegraph" ] && { echo "refusing: $WORKDIR/.codegraph is a symlink"; exit 1; }
-[ -f "$WORKDIR/.codegraph/codegraph.lock" ] || : >"$WORKDIR/.codegraph/codegraph.lock"
 flock_free=0
-for i in $(seq 1 50); do
-  if flock -n "$WORKDIR/.codegraph/codegraph.lock" true 2>/dev/null; then
-    flock_free=1
-    break
-  fi
-  sleep 0.2
-done
+if [ -f "$WORKDIR/.codegraph/codegraph.lock" ] && [ ! -L "$WORKDIR/.codegraph/codegraph.lock" ]; then
+  for i in $(seq 1 50); do
+    if flock -n "$WORKDIR/.codegraph/codegraph.lock" true 2>/dev/null; then
+      flock_free=1
+      break
+    fi
+    sleep 0.2
+  done
+else
+  flock_free=1
+fi
 REMAINING=$(scan_daemon_pids "$WORKDIR")
 if [ -z "$REMAINING" ]; then
   if [ "$flock_free" = "1" ]; then
@@ -415,21 +586,14 @@ if [ -z "$REMAINING" ]; then
     echo "WARN: flock still held after 10s (by a non-daemon process); removing killed daemons' artifacts anyway — no daemon processes remain"
   fi
   # Artifact cleanup is scoped to the workdirs of the daemons THIS deploy
-  # actually killed (KILLED_WDS, recorded at kill time) — never the old
-  # unconditional rm of both $ROOT/.codegraph and $CODEGRAPH_HOME, which
-  # deleted the pidfile/socket of a LIVE daemon of an unrelated workdir
-  # when a client respawned it concurrently during the deploy (the
-  # invisible-holder wedge). A workdir whose daemon was not killed keeps
-  # its files. A dead daemon's leftover files are stale and self-heal on
-  # the next spawn (RunAsDaemon: ClearStaleLock + socket rebind), and the
-  # pre-warm below writes fresh ones for WORKDIR.
-  for wd in $KILLED_WDS; do
-    rm -f "$wd/.codegraph/daemon.pid" "$wd/.codegraph/daemon.sock" 2>/dev/null || true
+  # actually killed (KILLED_WDS, recorded at kill time).
+  for wd in "${KILLED_WDS[@]}"; do
+    if [ ! -L "$wd/.codegraph" ]; then
+      rm -f "$wd/.codegraph/daemon.pid" "$wd/.codegraph/daemon.sock" 2>/dev/null || true
+    fi
+    cleanup_fallback_sockets_for "$wd"
   done
-  # Project-scoped tmp socket cleanup: only THIS project's tmp-fallback
-  # socket is removed (TMP_SOCK mirrors the Go-side projectHash for WORKDIR,
-  # sha256(Clean(root))[:16]). Other projects' tmp sockets are left intact.
-  rm -f "$TMP_SOCK" 2>/dev/null || true
+  cleanup_fallback_sockets_for "$WORKDIR"
 else
   echo "WARN: daemon processes still present for $WORKDIR ($REMAINING) — keeping pidfile/socket so client-side stale-daemon cleanup handles them"
 fi
@@ -452,70 +616,46 @@ if [ -d "$REG_DIR" ]; then
     python3 "$ROOT/scripts/cleanup_daemon_registry.py" "$REG_DIR" "${KILLED_PID:-}" ""
   fi
 fi
-# Pre-warm: bring the new daemon up so the next client connects immediately
-# instead of paying spawn + index time. The spawn itself is NOT done here any
-# more — deploy.sh used to be the shell twin of Go-side SpawnDetached (setsid
-# + CODEGRAPH_DAEMON_INTERNAL=1 + daemon.log), and that second entry point
-# quietly bypassed everything the Go spawn path layers on top (the systemd-run
-# CPUQuota scope first of all). The warm-up now asks the binary itself to do
-# it through the ordinary client path, see the -warm-daemon call below.
-mkdir -p "$WORKDIR/.codegraph"
-# M5: 预热参数与 Go 侧 SpawnDetached（internal/daemon/spawn.go）对齐：
-# -workdir <root> + 可选 -config。config 文件按与 Go ConfigPath 相同的优先级
-# 解析（$CODEGRAPH_CONFIG > ./codegraph-config.yaml > ~/.config/codegraph/
-# config.yaml），显式传入后 daemon 的完整 workdirs 列表不再依赖其 cwd（Go
-# spawn 的 daemon cwd 是 workdir 本身，裸 ./codegraph-config.yaml 查找会静默
-# 指向别的文件）。CODEGRAPH_CONFIG 本身也会经环境变量继承给 daemon。
-# $CODEGRAPH_CONFIG 指向不存在的文件时跳过（与 Go 端 ConfigPath 的 L1 行为
-# 对齐），继续默认候选查找——绝不把死路径传进 -config（否则预热 daemon 的
-# workdirs 列表与普通 client 的解析结果不一致）。
-# 故意不传 -no-sync：部署要的是默认同步 daemon，与普通 client 的 SpawnOpts 一致。
-DEPLOY_CFG=""
-if [ -n "${CODEGRAPH_CONFIG:-}" ] && [ -f "$CODEGRAPH_CONFIG" ]; then
-  DEPLOY_CFG="$CODEGRAPH_CONFIG"
-elif [ -f "$ROOT/codegraph-config.yaml" ]; then
-  DEPLOY_CFG="$ROOT/codegraph-config.yaml"
-elif [ -f "$HOME/.config/codegraph/config.yaml" ]; then
-  DEPLOY_CFG="$HOME/.config/codegraph/config.yaml"
-fi
-# M5 后续收敛：预热不再自己 `CODEGRAPH_DAEMON_INTERNAL=1 setsid "$BINARY"`。
-# 那是与 Go 端 SpawnDetached 平行的第二套 daemon 启动入口，绕过了
-# systemd-run --scope -p CPUQuota=<N>% 第四层硬配额（以及它的两级回退）、
-# 配置解析后的 workdir 收窄与权限校验；结果是「经客户端拉起的 daemon 有
-# CPUQuota，部属时预热出来的 daemon 没有」，上限形同虚设。
-# 现在走 `"$BINARY" -workdir <wd> [-config <cfg>] -warm-daemon`：客户端跑完整
-# 启动链（LoadConfig → NarrowExcludedWorkdirs → ValidateWorkdirs）后调
-# EnsureAndDial，由 SpawnDetached 带配额地拉起 daemon，连上后挂断连接退 0。
-# 失败（非零退出）不阻断部属：下面仍然做就绪探测，下一个客户端也会自己重拉。
+# Pre-warm: bring the new daemon up through the ordinary client path
+# (`-warm-daemon`), never via a bare `mkdir -p "$WORKDIR/.codegraph"` (which
+# would create a 0755 directory or trick resolveSessionRoot into spawning an
+# orphan daemon). The binary's cgdir.Ensure creates `.codegraph` with mode 0700.
+[ -L "$WORKDIR/.codegraph" ] && { echo "refusing: $WORKDIR/.codegraph is a symlink"; exit 1; }
 WARM_ARGS=(-workdir "$WORKDIR")
 if [ -n "$DEPLOY_CFG" ]; then
   WARM_ARGS+=(-config "$DEPLOY_CFG")
 fi
 WARM_ARGS+=(-warm-daemon)
-if "$BINARY" "${WARM_ARGS[@]}" </dev/null >>"$WORKDIR/.codegraph/daemon.log" 2>&1; then
-  echo "warm-daemon: daemon reachable for $WORKDIR"
+if [ -d "$WORKDIR/.codegraph" ] && [ ! -L "$WORKDIR/.codegraph" ]; then
+  if "$BINARY" "${WARM_ARGS[@]}" </dev/null >>"$WORKDIR/.codegraph/daemon.log" 2>&1; then
+    echo "warm-daemon: daemon reachable for $WORKDIR"
+  else
+    echo "WARN: warm-daemon exited non-zero — daemon not reachable yet, falling through to the readiness probe"
+  fi
 else
-  echo "WARN: warm-daemon exited non-zero — daemon not reachable yet, falling through to the readiness probe"
+  if "$BINARY" "${WARM_ARGS[@]}" </dev/null; then
+    echo "warm-daemon: daemon reachable for $WORKDIR"
+  else
+    echo "WARN: warm-daemon exited non-zero — daemon not reachable yet, falling through to the readiness probe"
+  fi
 fi
 # Verify the warm-up actually took the lock AND bound the socket AND that the
 # daemon process is alive: the pidfile is written before the socket bind, so a
-# pidfile alone does not mean the daemon is listening yet. All conditions
-# together mean ready — pidfile + socket + DB flock held by the new daemon
-# (flock -n probe fails = held) + the recorded daemon pid alive and matching
-# the FULL daemon predicate (daemon_matches: our binary + -workdir $WORKDIR +
-# CODEGRAPH_DAEMON_INTERNAL=1). A half-dead old daemon still holding the DB
-# would make the new daemon exit immediately; the missing flock would then be
-# caught here instead of falsely reporting ready. Not ready is idempotent: the
-# next client spawns automatically.
-# 注意：预热现在由客户端间接拉起 daemon，PID 属于那个 daemon 而不是任何子
-# shell 的 $!；经 systemd-run --scope 包装时更是如此。就绪与否一律以 pidfile
-# 里记录的真实 daemon PID 为准，不再与客户端命令自身的 PID 比对。
+# pidfile alone does not mean the daemon is listening yet. Only probe flock on
+# an already-existing lockfile so `flock` itself never creates an empty file.
 ready=0
 for i in $(seq 1 15); do
-  NEWPID=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$WORKDIR/.codegraph/daemon.pid" 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
-  if [ -f "$WORKDIR/.codegraph/daemon.pid" ] && [ -S "$WORKDIR/.codegraph/daemon.sock" ] \
+  NEWPID=""
+  NEWSOCK=""
+  if [ ! -L "$WORKDIR/.codegraph" ] && [ -f "$WORKDIR/.codegraph/daemon.pid" ]; then
+    NEWPID=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$WORKDIR/.codegraph/daemon.pid" 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+    NEWSOCK=$(grep -oE '"socketPath"[[:space:]]*:[[:space:]]*"[^"]+"' "$WORKDIR/.codegraph/daemon.pid" 2>/dev/null | sed -E 's/.*"socketPath"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | head -1 || true)
+  fi
+  if [ -n "$NEWPID" ] \
+     && { [ -S "$WORKDIR/.codegraph/daemon.sock" ] || { [ -n "$NEWSOCK" ] && [ -S "$NEWSOCK" ]; }; } \
+     && [ -f "$WORKDIR/.codegraph/codegraph.lock" ] \
      && ! flock -n "$WORKDIR/.codegraph/codegraph.lock" true 2>/dev/null \
-     && [ -n "$NEWPID" ] && kill -0 "$NEWPID" 2>/dev/null \
+     && kill -0 "$NEWPID" 2>/dev/null \
      && daemon_matches "$NEWPID" "$WORKDIR"; then
     ready=1
     break
@@ -525,10 +665,10 @@ done
 if [ "$ready" = "1" ]; then
   echo "new daemon warmed up for $WORKDIR (pid $NEWPID)"
 else
-  # Distinguish "another live daemon is already serving" (fine — keep it,
-  # its discovery record was preserved above) from a genuinely failed
-  # warm-up (next client spawns automatically).
-  SERVING=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$WORKDIR/.codegraph/daemon.pid" 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+  SERVING=""
+  if [ ! -L "$WORKDIR/.codegraph" ] && [ -f "$WORKDIR/.codegraph/daemon.pid" ]; then
+    SERVING=$(grep -oE '"pid"[[:space:]]*:[[:space:]]*[0-9]+' "$WORKDIR/.codegraph/daemon.pid" 2>/dev/null | grep -oE '[0-9]+' | head -1 || true)
+  fi
   if [ -n "$SERVING" ] && kill -0 "$SERVING" 2>/dev/null; then
     echo "INFO: live daemon already serving $WORKDIR (pid $SERVING) — warm-up spawn exited without taking over"
   else

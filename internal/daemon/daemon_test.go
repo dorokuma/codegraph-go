@@ -224,6 +224,9 @@ func TestRunAsDaemonOnReadyFailureStopsAndReleasesLock(t *testing.T) {
 func TestHelloVersionMismatch(t *testing.T) {
 	// Stand up a fake listener that speaks a wrong version.
 	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	sock := filepath.Join(dir, "t.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {

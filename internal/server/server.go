@@ -56,6 +56,7 @@ type Server struct {
 	ProjectLRU          []string            // ordered by access time; oldest first
 	ProjectMaxLRU       int                 // max cached project DBs (0 = unlimited)
 	ProjectPendingClose map[string]*dbEntry // evicted but still in use; guarded by ProjectMu
+	ProjectWriteMu      stdsync.Mutex       // serializes short-lived cross-project write opens (store_fact)
 
 	// DefReCache avoids recompiling the caller-filter regex per toolCallers
 	// invocation. Bounded FIFO (M6): an unbounded cache would leak one entry

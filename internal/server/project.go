@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/dorokuma/codegraph-go/internal/db"
@@ -166,21 +167,21 @@ func (s *Server) resetDetect() {
 	s.DetectMu.Unlock()
 }
 
-// resolveProject picks the DB + root for a tool call.
-// Empty projectPath → session default. Non-empty → walk up to nearest .codegraph/.
-func (s *Server) resolveProject(projectPath string) (root string, database *db.DB, err error) {
+// resolveProjectRoot locates and authorizes the nearest .codegraph root for
+// projectPath. Empty projectPath resolves to the session default s.Workdir.
+func (s *Server) resolveProjectRoot(projectPath string) (string, error) {
 	if strings.TrimSpace(projectPath) == "" {
-		return s.Workdir, s.Database, nil
+		return s.Workdir, nil
 	}
 	abs, err := filepath.Abs(projectPath)
 	if err != nil {
-		return "", nil, fmt.Errorf("bad projectPath %q: %w", projectPath, err)
+		return "", fmt.Errorf("bad projectPath %q: %w", projectPath, err)
 	}
 	resolved := db.FindNearestCodeGraphRootBounded(abs, extraction.ShouldSkipDirIn)
 	if resolved == "" {
 		// Cache may be stale — allow detectProject to rescan on next call.
 		s.resetDetect()
-		return "", nil, fmt.Errorf(
+		return "", fmt.Errorf(
 			"no .codegraph index found walking up from %s; pass a path inside an indexed project, or omit projectPath to use the session default",
 			s.displayPath(abs),
 		)
@@ -193,7 +194,20 @@ func (s *Server) resolveProject(projectPath string) (root string, database *db.D
 		for _, wd := range s.Workdirs {
 			shown = append(shown, s.displayRoot(wd))
 		}
-		return "", nil, fmt.Errorf("project %q outside configured workdirs %v", s.displayPath(abs), shown)
+		return "", fmt.Errorf("project %q outside configured workdirs %v", s.displayPath(abs), shown)
+	}
+	return resolved, nil
+}
+
+// resolveProject picks the DB + root for a read-only tool call.
+// Empty projectPath → session default. Non-empty → walk up to nearest .codegraph/.
+// Cross-project roots outside s.Workdir / s.ExtraDBs are opened via
+// db.OpenReadOnly and cached in s.ProjectCache without holding codegraph.lock,
+// avoiding bidirectional ErrIndexInUse deadlocks with subproject daemons.
+func (s *Server) resolveProject(projectPath string) (root string, database *db.DB, err error) {
+	resolved, err := s.resolveProjectRoot(projectPath)
+	if err != nil {
+		return "", nil, err
 	}
 	if resolved == s.Workdir {
 		return s.Workdir, s.Database, nil
@@ -267,7 +281,7 @@ func (s *Server) resolveProject(projectPath string) (root string, database *db.D
 			}
 		}
 	}
-	opened, err := db.Open(resolved)
+	opened, err := db.OpenReadOnly(resolved)
 	if err != nil {
 		if didEvict {
 			s.ProjectCache[evictedKey] = evictedEntry
@@ -351,4 +365,43 @@ func (s *Server) removeProjectLRU(root string) {
 			return
 		}
 	}
+}
+
+// resolveProjectForWrite picks a writable DB + root for write tools
+// (store_fact). Primary (s.Workdir) and watched secondary (s.ExtraDBs) roots
+// reuse their long-lived writable handles. Any other cross-project root opens
+// a short-lived writable handle via db.Open and immediately releases
+// codegraph.lock when the returned release callback runs, so the parent daemon
+// never holds a subproject's exclusive lock across calls.
+func (s *Server) resolveProjectForWrite(projectPath string) (root string, database *db.DB, release func(), err error) {
+	resolved, err := s.resolveProjectRoot(projectPath)
+	if err != nil {
+		return "", nil, func() {}, err
+	}
+	if resolved == s.Workdir {
+		return s.Workdir, s.Database, func() {}, nil
+	}
+	s.ExtraMu.Lock()
+	if s.ExtraDBs != nil {
+		if edb, ok := s.ExtraDBs[resolved]; ok && edb != nil {
+			s.ExtraMu.Unlock()
+			return resolved, edb, func() {}, nil
+		}
+	}
+	s.ExtraMu.Unlock()
+
+	s.ProjectWriteMu.Lock()
+	opened, err := db.Open(resolved)
+	if err != nil {
+		s.ProjectWriteMu.Unlock()
+		return "", nil, func() {}, fmt.Errorf("open writable index at %s: %w", resolved, err)
+	}
+	var once sync.Once
+	rel := func() {
+		once.Do(func() {
+			_ = opened.Close()
+			s.ProjectWriteMu.Unlock()
+		})
+	}
+	return resolved, opened, rel, nil
 }

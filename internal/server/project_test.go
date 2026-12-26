@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"github.com/dorokuma/codegraph-go/internal/filelock"
 	"os"
@@ -237,8 +238,7 @@ func TestResolveProjectOpenFailureRollback(t *testing.T) {
 	}
 	dbA.Close()
 
-	// projB has .codegraph directory, but codegraph.lock is locked by another file descriptor
-	// so db.Open(projB) will fail on flock.
+	// projB has .codegraph directory without codegraph.db, so db.OpenReadOnly(projB) fails.
 	if err := os.MkdirAll(filepath.Join(projB, ".codegraph"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -378,4 +378,100 @@ func TestResolveProjectConcurrentAccessAndEviction(t *testing.T) {
 		}(w)
 	}
 	wg.Wait()
+}
+
+// TestResolveProjectReadOnlyNoBidirectionalLockConflict verifies Fix #4:
+//  1. When a subproject already has an active writer holding codegraph.lock
+//     (e.g. an independent subproject daemon), the parent daemon's cross-project
+//     resolveProject succeeds via OpenReadOnly and reads live data.
+//  2. When the parent daemon caches a subproject in ProjectCache first, a new
+//     writer (independent subproject daemon) can still db.Open without hitting
+//     ErrIndexInUse.
+//  3. Cross-project store_fact acquires a short-lived write lock and releases
+//     it immediately on return so subsequent subproject opens never block.
+func TestResolveProjectReadOnlyNoBidirectionalLockConflict(t *testing.T) {
+	base := t.TempDir()
+	sub := filepath.Join(base, "subproj")
+	writeProjectDir(t, sub)
+
+	baseDB, err := db.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer baseDB.Close()
+
+	// Subproject has an active writer (simulating an independent subproject daemon).
+	subWriter, err := db.Open(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := subWriter.InsertFactSupersedingContext(context.Background(), &db.Fact{
+		TargetFile:  "go.mod",
+		Content:     "subproject fact while locked",
+		ContentHash: "sub-hash-1",
+		Status:      "active",
+	}, 0); err != nil {
+		subWriter.Close()
+		t.Fatal(err)
+	}
+
+	s := &Server{
+		Workdir:  base,
+		Workdirs: []string{base},
+		Database: baseDB,
+	}
+	defer s.closeProjectCache()
+
+	// Direction A: parent reads subproject while subWriter holds codegraph.lock.
+	root, roDB, err := s.resolveProject(sub)
+	if err != nil {
+		subWriter.Close()
+		t.Fatalf("cross-project resolveProject while subproject locked failed: %v", err)
+	}
+	if root != sub || !roDB.ReadOnly() {
+		subWriter.Close()
+		t.Fatalf("got root=%q readOnly=%v, want %q true", root, roDB.ReadOnly(), sub)
+	}
+	facts, err := roDB.SearchFactsContext(context.Background(), "while locked", "", "", "active", 10)
+	if err != nil || len(facts) != 1 {
+		subWriter.Close()
+		t.Fatalf("cross-project read failed: len=%d err=%v", len(facts), err)
+	}
+	s.releaseProject(root)
+
+	// Direction B: close subWriter while parent STILL holds sub in ProjectCache,
+	// then open a new writer (simulating new subproject daemon startup).
+	_ = subWriter.Close()
+	subWriter2, err := db.Open(sub)
+	if err != nil {
+		t.Fatalf("subproject db.Open blocked by parent ProjectCache: %v", err)
+	}
+	_ = subWriter2.Close()
+
+	// Cross-project store_fact acquires short-lived write lock and releases immediately.
+	if _, _, err := s.toolStoreFact(context.Background(), nil, storeFactArgs{
+		ProjectPath: sub,
+		TargetFile:  "go.mod",
+		Content:     "stored via short-lived cross-project write",
+	}); err != nil {
+		t.Fatalf("cross-project store_fact failed: %v", err)
+	}
+
+	// Immediately after store_fact returns, codegraph.lock must be free.
+	subWriter3, err := db.Open(sub)
+	if err != nil {
+		t.Fatalf("subproject lock still held after cross-project store_fact: %v", err)
+	}
+	_ = subWriter3.Close()
+
+	// Cached read-only handle sees the newly written fact.
+	root2, roDB2, err := s.resolveProject(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.releaseProject(root2)
+	facts2, err := roDB2.SearchFactsContext(context.Background(), "short-lived", "", "", "active", 10)
+	if err != nil || len(facts2) != 1 {
+		t.Fatalf("cached ro handle did not observe cross-project store_fact: len=%d err=%v", len(facts2), err)
+	}
 }

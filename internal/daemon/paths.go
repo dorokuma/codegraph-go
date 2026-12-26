@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -64,12 +63,17 @@ func projectHash(projectRoot string) string {
 }
 
 func tmpdirSocketPath(projectRoot string) string {
-	return filepath.Join(os.TempDir(), "codegraph-go-"+projectHash(projectRoot)+".sock")
+	dir := fallbackSocketBaseDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, projectHash(projectRoot)+".sock")
 }
 
 // SocketCandidates returns ordered bind/connect paths, preferred first.
-// In-project .codegraph/daemon.sock, then deterministic tmpdir fallback when
-// the path is too long or the FS cannot host AF_UNIX.
+// In-project .codegraph/daemon.sock, then a deterministic user-private (0700)
+// fallback socket ($XDG_RUNTIME_DIR/codegraph-go/ or /tmp/codegraph-go-<euid>/)
+// when the in-project path is too long or the FS cannot host AF_UNIX.
 func SocketCandidates(projectRoot string) []string {
 	if runtime.GOOS == "windows" {
 		// Named pipes are out of scope for v1; callers fall back to direct mode.
@@ -78,7 +82,13 @@ func SocketCandidates(projectRoot string) []string {
 	inProject := filepath.Join(CodeGraphDir(projectRoot), "daemon.sock")
 	tmp := tmpdirSocketPath(projectRoot)
 	if len(inProject) > posixSocketPathLimit {
+		if tmp == "" {
+			return nil
+		}
 		return []string{tmp}
+	}
+	if tmp == "" {
+		return []string{inProject}
 	}
 	return []string{inProject, tmp}
 }

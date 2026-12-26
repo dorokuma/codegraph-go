@@ -137,6 +137,13 @@ func (d *Daemon) Start() error {
 
 	var lastErr error
 	for i, path := range candidates {
+		if filepath.Dir(path) != CodeGraphDir(d.root) {
+			if err := ensurePrivateSocketDir(filepath.Dir(path)); err != nil {
+				lastErr = fmt.Errorf("unsafe fallback socket dir %s: %w", filepath.Dir(path), err)
+				log.Printf("refusing fallback socket %s: %v", path, err)
+				continue
+			}
+		}
 		d.removeArtifact(path) // clear stale socket; we hold the lock
 		ln, err := listenUnixWithUmask(path)
 		if err != nil {
@@ -674,13 +681,24 @@ func (d *Daemon) dirIDVerified() bool {
 // are handled by the next start (TryAcquireLock / ClearStaleLock /
 // stale-socket clearing).
 func (d *Daemon) removeArtifact(path string) {
-	if filepath.Dir(path) == CodeGraphDir(d.root) && !d.dirIDVerified() {
-		if d.dirID == nil {
-			log.Printf("cannot verify .codegraph directory; skipping artifact removal (%s)", path)
-		} else {
-			log.Printf("directory changed since open; skipping artifact removal (%s)", path)
+	if filepath.Dir(path) == CodeGraphDir(d.root) {
+		if !d.dirIDVerified() {
+			if d.dirID == nil {
+				log.Printf("cannot verify .codegraph directory; skipping artifact removal (%s)", path)
+			} else {
+				log.Printf("directory changed since open; skipping artifact removal (%s)", path)
+			}
+			return
 		}
-		return
+	} else {
+		if err := verifyPrivateDir(filepath.Dir(path)); err != nil {
+			log.Printf("cannot verify fallback socket directory; skipping artifact removal (%s): %v", path, err)
+			return
+		}
+		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			log.Printf("refusing to remove symlinked fallback socket path (%s)", path)
+			return
+		}
 	}
 	_ = os.Remove(path)
 }

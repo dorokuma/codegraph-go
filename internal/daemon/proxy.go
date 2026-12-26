@@ -19,23 +19,48 @@ type ProxyResult struct {
 	Reason  string
 }
 
-// ConnectHello dials socketPath, reads/verifies hello, returns the live conn
-// with a bufio reader positioned after the hello line. On version mismatch or
-// connect failure returns outcome fallback-needed and nil conn.
+// daemonHelloTimeout bounds how long ConnectHello waits for the daemon's
+// initial Hello line after connect(2) succeeds. A var so tests can shorten it
+// without waiting the full 3s handshake window.
+var daemonHelloTimeout = clientHelloTimeout
+
+// ConnectHello validates the socket and its parent directory, dials socketPath,
+// verifies peer credentials (SO_PEERCRED UID == euid on Linux), reads/verifies
+// hello under a bounded ReadDeadline, and returns the live conn with a bufio
+// reader positioned after the hello line (and ReadDeadline cleared). On any
+// validation, peer-cred, timeout, version mismatch, or connect failure it
+// returns outcome fallback-needed and nil conn so RunProxy never sends
+// WriteClientHello (and CODEGRAPH_MCP_TOKEN) to an untrusted peer.
 func ConnectHello(socketPath string) (net.Conn, *bufio.Reader, Hello, ProxyResult) {
 	if socketPath == "" {
 		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: "empty socket path"}
 	}
-	if _, err := os.Stat(socketPath); err != nil {
-		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: "socket file missing"}
+	if err := verifySocketForDial(socketPath); err != nil {
+		reason := err.Error()
+		if os.IsNotExist(err) {
+			reason = "socket file missing"
+		}
+		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: reason}
 	}
 	conn, err := net.DialTimeout("unix", socketPath, 2*time.Second)
 	if err != nil {
 		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: err.Error()}
 	}
+	if err := verifyPeerUID(conn); err != nil {
+		_ = conn.Close()
+		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: err.Error()}
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(daemonHelloTimeout)); err != nil {
+		_ = conn.Close()
+		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: err.Error()}
+	}
 	br := bufio.NewReader(conn)
 	hello, err := ReadHello(br)
 	if err != nil {
+		_ = conn.Close()
+		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: err.Error()}
+	}
+	if err := conn.SetReadDeadline(time.Time{}); err != nil {
 		_ = conn.Close()
 		return nil, nil, Hello{}, ProxyResult{Outcome: "fallback-needed", Reason: err.Error()}
 	}
