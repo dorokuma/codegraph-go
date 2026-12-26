@@ -5,6 +5,19 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/) and
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-26
+
+### Security
+
+- Move fallback Unix sockets into a `0700` user-private directory (`$XDG_RUNTIME_DIR/codegraph-go` or `/tmp/codegraph-go-<euid>`), validate parent and socket via `Lstat` before bind/dial, and verify Linux `SO_PEERCRED` UID before trusting or sending `WriteClientHello`.
+- Bound `ConnectHello` / `ReadHello` with `daemonHelloTimeout` read deadlines and clear deadlines after handshake completion.
+- Resolve `DEPLOY_CFG` before `WORKDIR` in `deploy.sh` (honoring configured `workdirs` and nearest `.codegraph/daemon.pid`), stop pre-creating bare `0755` `.codegraph` directories or empty lockfiles, and align fallback socket cleanup.
+- Add `db.OpenReadOnly` (no `codegraph.lock`, no write migrations, `mode=ro` WAL reads) for cross-project `ProjectCache` reads while keeping short-lived write locks in `toolStoreFactWithAuth`.
+
+### Changed
+
+- Display / daemon wire version **0.10.3**（同步更新双语 README 发布版本引用）。
+
 ## [0.10.2] - 2026-12-20
 
 ### Fixed
